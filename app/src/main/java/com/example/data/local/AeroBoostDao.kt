@@ -46,4 +46,13 @@ interface AeroBoostDao {
 
   @Query("DELETE FROM boost_session_history")
   suspend fun clearBoostSessions()
+
+  @Query("SELECT * FROM ssh_accounts ORDER BY updatedAtMs DESC")
+  fun observeSshAccounts(): Flow<List<SshAccountEntity>>
+
+  @Insert(onConflict = OnConflictStrategy.REPLACE)
+  suspend fun upsertSshAccount(account: SshAccountEntity)
+
+  @Query("DELETE FROM ssh_accounts WHERE id = :id")
+  suspend fun deleteSshAccount(id: String)
 }

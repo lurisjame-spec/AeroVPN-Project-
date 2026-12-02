@@ -78,4 +78,29 @@ class DpiEngineUnitTest {
     TelemetryBus.resetCounters()
     assertEquals(0L, TelemetryBus.snapshot.value.totalPacketsProcessed)
   }
+
+  @Test
+  fun sshPayloadExpander_replacesInjectorTokens() {
+    val expanded =
+      com.example.vpn.SshTunnelManager.expandPayload(
+        "GET / [protocol][crlf]Host: [host_port][crlf][crlf]",
+        host = "sg.ssh.example",
+        port = 443,
+      )
+    assertEquals("GET / HTTP/1.1\r\nHost: sg.ssh.example:443\r\n\r\n", expanded)
+  }
+
+  @Test
+  fun boostComparison_computesGainPercentageAndPingDrop() {
+    val snap =
+      com.example.model.BoostComparisonSnapshot(
+        originalSpeedMbps = 20f,
+        originalPingMs = 80,
+        boostedSpeedMbps = 35f,
+        boostedPingMs = 45,
+      )
+    assertEquals(15f, snap.speedGainMbps!!, 0.01f)
+    assertEquals(75, snap.speedGainPercent)
+    assertEquals(35, snap.pingImprovementMs)
+  }
 }

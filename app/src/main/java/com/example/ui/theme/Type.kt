@@ -8,77 +8,81 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 import com.example.R
 
-val PlusJakartaFamily = FontFamily(Font(R.font.plus_jakarta_sans, FontWeight.Normal))
-val JetBrainsMonoFamily = FontFamily(Font(R.font.jetbrains_mono, FontWeight.Normal))
+val UbuntuFontFamily = FontFamily(Font(R.font.ubuntu, FontWeight.Normal))
+val UbuntuMonoFontFamily = FontFamily(Font(R.font.ubuntu_mono, FontWeight.Normal))
+
+// Semantic aliases kept for telemetry & code badges
+val UbuntuMonoFamily = UbuntuMonoFontFamily
+val JetBrainsMonoFamily = UbuntuMonoFontFamily
 
 val AeroTypography =
   Typography(
     displayLarge =
       TextStyle(
-        fontFamily = PlusJakartaFamily,
+        fontFamily = UbuntuFontFamily,
         fontWeight = FontWeight.Bold,
-        fontSize = 40.sp,
-        lineHeight = 46.sp,
-        letterSpacing = (-1.0).sp,
+        fontSize = 38.sp,
+        lineHeight = 44.sp,
+        letterSpacing = (-0.8).sp,
       ),
     displayMedium =
       TextStyle(
-        fontFamily = PlusJakartaFamily,
+        fontFamily = UbuntuFontFamily,
         fontWeight = FontWeight.Bold,
-        fontSize = 32.sp,
-        lineHeight = 38.sp,
-        letterSpacing = (-0.5).sp,
+        fontSize = 30.sp,
+        lineHeight = 36.sp,
+        letterSpacing = (-0.4).sp,
       ),
     headlineMedium =
       TextStyle(
-        fontFamily = PlusJakartaFamily,
-        fontWeight = FontWeight.SemiBold,
+        fontFamily = UbuntuFontFamily,
+        fontWeight = FontWeight.Bold,
         fontSize = 22.sp,
         lineHeight = 28.sp,
-        letterSpacing = (-0.25).sp,
+        letterSpacing = (-0.2).sp,
       ),
     titleLarge =
       TextStyle(
-        fontFamily = PlusJakartaFamily,
-        fontWeight = FontWeight.SemiBold,
+        fontFamily = UbuntuFontFamily,
+        fontWeight = FontWeight.Bold,
         fontSize = 18.sp,
         lineHeight = 24.sp,
       ),
     titleMedium =
       TextStyle(
-        fontFamily = PlusJakartaFamily,
-        fontWeight = FontWeight.SemiBold,
+        fontFamily = UbuntuFontFamily,
+        fontWeight = FontWeight.Medium,
         fontSize = 15.sp,
         lineHeight = 20.sp,
       ),
     bodyLarge =
       TextStyle(
-        fontFamily = PlusJakartaFamily,
+        fontFamily = UbuntuFontFamily,
         fontWeight = FontWeight.Normal,
         fontSize = 15.sp,
         lineHeight = 22.sp,
       ),
     bodyMedium =
       TextStyle(
-        fontFamily = PlusJakartaFamily,
+        fontFamily = UbuntuFontFamily,
         fontWeight = FontWeight.Normal,
         fontSize = 13.sp,
         lineHeight = 18.sp,
       ),
     labelLarge =
       TextStyle(
-        fontFamily = PlusJakartaFamily,
-        fontWeight = FontWeight.SemiBold,
+        fontFamily = UbuntuFontFamily,
+        fontWeight = FontWeight.Bold,
         fontSize = 13.sp,
         lineHeight = 16.sp,
         letterSpacing = 0.2.sp,
       ),
     labelSmall =
       TextStyle(
-        fontFamily = JetBrainsMonoFamily,
+        fontFamily = UbuntuMonoFontFamily,
         fontWeight = FontWeight.Medium,
         fontSize = 11.sp,
         lineHeight = 15.sp,
-        letterSpacing = 0.3.sp,
+        letterSpacing = 0.25.sp,
       ),
   )

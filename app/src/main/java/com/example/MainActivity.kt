@@ -24,13 +24,13 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Analytics
 import androidx.compose.material.icons.rounded.Dashboard
-import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.VpnKey
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -51,7 +51,7 @@ import com.example.ui.components.GlassNavItem
 import com.example.ui.components.LiquidGlassBackground
 import com.example.ui.screens.DashboardScreen
 import com.example.ui.screens.DpiDnsConfigScreen
-import com.example.ui.screens.SpeedTestScreen
+import com.example.ui.screens.SshTunnelScreen
 import com.example.ui.screens.TelemetryHistoryScreen
 import com.example.ui.theme.AeroBoostTheme
 import com.example.ui.theme.LocalAeroPalette
@@ -59,7 +59,7 @@ import com.example.viewmodel.AeroBoostViewModel
 import kotlinx.coroutines.delay
 
 private const val ROUTE_DASHBOARD = "dashboard"
-private const val ROUTE_SPEED = "speed_test"
+private const val ROUTE_SSH = "ssh_tunnel"
 private const val ROUTE_CONFIG = "dpi_dns_config"
 private const val ROUTE_LOGS = "telemetry_history"
 
@@ -89,7 +89,6 @@ fun AeroBoostApp(viewModel: AeroBoostViewModel) {
 
   val notifPermissionLauncher =
     rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { _ ->
-      // Foreground VPN notification works either way; proceed with VPN toggle
       viewModel.toggleBoost { intent -> vpnConsentLauncher.launch(intent) }
     }
 
@@ -118,7 +117,7 @@ fun AeroBoostApp(viewModel: AeroBoostViewModel) {
   val navItems =
     listOf(
       GlassNavItem(ROUTE_DASHBOARD, "Dashboard", Icons.Rounded.Dashboard, "nav_dashboard"),
-      GlassNavItem(ROUTE_SPEED, "Speed", Icons.Rounded.Speed, "nav_speed"),
+      GlassNavItem(ROUTE_SSH, "SSH Tunnel", Icons.Rounded.VpnKey, "nav_ssh"),
       GlassNavItem(ROUTE_CONFIG, "DNS & DPI", Icons.Rounded.Tune, "nav_config"),
       GlassNavItem(ROUTE_LOGS, "Telemetry", Icons.Rounded.Analytics, "nav_telemetry"),
     )
@@ -145,22 +144,22 @@ fun AeroBoostApp(viewModel: AeroBoostViewModel) {
             onSelect = navigateToTab,
           )
         },
-      ) { innerPadding ->
+      ) { _ ->
         Column(
           modifier =
             Modifier
               .fillMaxSize()
               .windowInsetsPadding(WindowInsets.statusBars)
-              .padding(top = 4.dp, bottom = innerPadding.calculateBottomPadding().coerceAtLeast(0.dp) * 0f)
+              .padding(top = 4.dp)
         ) {
           AeroTopHeader(
             title = "AeroBoost",
             subtitle =
               when (currentRoute) {
-                ROUTE_SPEED -> "Live Bandwidth & Latency Verification"
-                ROUTE_CONFIG -> "DNS Resolver & ByeDPI Packet Rules"
+                ROUTE_SSH -> "SSH Account, Payload Injector & Tunnel"
+                ROUTE_CONFIG -> "DoH DNS, Auto-DPI Finder & ByeDPI Rules"
                 ROUTE_LOGS -> "Packet Telemetry & Performance History"
-                else -> "DNS Accelerator & DPI Throttling Bypass"
+                else -> "Dracula Glass Network Accelerator"
               },
             isDarkMode = uiState.preferences.isDarkMode,
             isBoostActive = uiState.isBoostActive,
@@ -199,14 +198,22 @@ fun AeroBoostApp(viewModel: AeroBoostViewModel) {
               DashboardScreen(
                 state = uiState,
                 onToggleBoost = handleToggleBoost,
+                onMeasureOriginal = viewModel::measureOriginalBaseline,
+                onMeasureBoosted = viewModel::measureBoostedPerformance,
+                onRunAutoDpi = { viewModel.runAutoDpiStrategyFinder() },
                 onOpenDnsDpi = { navigateToTab(ROUTE_CONFIG) },
-                onOpenSpeedTest = { navigateToTab(ROUTE_SPEED) },
+                onOpenSsh = { navigateToTab(ROUTE_SSH) },
               )
             }
-            composable(ROUTE_SPEED) {
-              SpeedTestScreen(
+            composable(ROUTE_SSH) {
+              SshTunnelScreen(
                 state = uiState,
-                onStartSpeedTest = viewModel::startSpeedTest,
+                onSaveAccount = viewModel::saveSshAccount,
+                onSelectAccount = viewModel::selectSshAccount,
+                onDeleteAccount = viewModel::deleteSshAccount,
+                onSetSshEnabledInVpn = viewModel::setSshTunnelEnabled,
+                onToggleConnectSsh = viewModel::toggleSshTunnelConnection,
+                onClearLogs = viewModel::clearSshLogs,
               )
             }
             composable(ROUTE_CONFIG) {
@@ -217,11 +224,14 @@ fun AeroBoostApp(viewModel: AeroBoostViewModel) {
                 onDeleteCustomDns = viewModel::deleteCustomDns,
                 onBenchmarkDns = viewModel::benchmarkAllDnsServers,
                 onSetDnsCaching = viewModel::setDnsCachingEnabled,
+                onSetDohEnabled = viewModel::setDohEnabled,
+                onSetParallelDnsRace = viewModel::setParallelDnsRaceEnabled,
                 onSetLocalProxy = viewModel::setLocalProxyEnabled,
                 onSelectDpiProfile = viewModel::selectDpiProfile,
                 onSaveDpiProfile = viewModel::saveDpiProfile,
                 onDeleteDpiProfile = viewModel::deleteDpiProfile,
                 onProbeDpi = viewModel::runDpiProbe,
+                onRunAutoDpiFinder = viewModel::runAutoDpiStrategyFinder,
               )
             }
             composable(ROUTE_LOGS) {

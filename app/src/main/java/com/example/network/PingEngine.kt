@@ -74,12 +74,13 @@ object PingEngine {
   suspend fun runDpiStrategyProbe(
     strategy: DpiStrategyConfig,
     proxyActive: Boolean,
+    targetHost: String = "cloudflare.com",
   ): DpiProbeResult =
     withContext(Dispatchers.IO) {
       val startNs = System.nanoTime()
       var socket: Socket? = null
       try {
-        val targetHost = "cloudflare.com"
+        val cleanHost = targetHost.trim().ifBlank { "cloudflare.com" }
         val targetPort = 443
         socket =
           if (proxyActive) {
@@ -89,10 +90,10 @@ object PingEngine {
           }
         socket.tcpNoDelay = strategy.tcpNoDelay
         socket.soTimeout = 3500
-        socket.connect(InetSocketAddress(targetHost, targetPort), 3000)
+        socket.connect(InetSocketAddress(cleanHost, targetPort), 3000)
 
-        // Build minimal valid TLS 1.2 ClientHello with SNI for cloudflare.com
-        val clientHello = buildMinimalTlsClientHello(targetHost)
+        // Build minimal valid TLS 1.2 ClientHello with SNI
+        val clientHello = buildMinimalTlsClientHello(cleanHost)
         val out = socket.getOutputStream()
         if (proxyActive) {
           out.write(clientHello)
@@ -103,7 +104,7 @@ object PingEngine {
             output = out,
             socket = socket,
             strategy = strategy,
-            targetLabel = "$targetHost:$targetPort",
+            targetLabel = "$cleanHost:$targetPort",
             latencyMs = ((System.nanoTime() - startNs) / 1_000_000L).toInt().coerceAtLeast(1),
           )
         }
@@ -118,7 +119,7 @@ object PingEngine {
             "ServerHello verified in ${elapsedMs}ms (${strategy.desyncMethod.label})"
           TelemetryBus.recordEvent(
             protocol = "TLS",
-            target = "$targetHost:443",
+            target = "$cleanHost:443",
             action = PacketActionType.BYPASS_PROBE,
             detail = msg,
             latencyMs = elapsedMs,

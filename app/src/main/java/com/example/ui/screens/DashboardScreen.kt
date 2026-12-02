@@ -33,6 +33,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AutoFixHigh
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.CellTower
 import androidx.compose.material.icons.rounded.Dns
@@ -40,9 +41,10 @@ import androidx.compose.material.icons.rounded.NetworkCheck
 import androidx.compose.material.icons.rounded.PowerSettingsNew
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.SignalCellularAlt
-import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.VpnKey
 import androidx.compose.material.icons.rounded.Wifi
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -61,12 +63,14 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.model.BoostComparisonSnapshot
+import com.example.model.SshConnectionPhase
 import com.example.model.TransportKind
 import com.example.ui.components.GlassCard
 import com.example.ui.components.GlassPill
 import com.example.ui.components.GlassSparklineChart
-import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.LocalAeroPalette
+import com.example.ui.theme.UbuntuMonoFamily
 import com.example.viewmodel.AeroBoostUiState
 import java.util.Locale
 
@@ -74,8 +78,11 @@ import java.util.Locale
 fun DashboardScreen(
   state: AeroBoostUiState,
   onToggleBoost: () -> Unit,
+  onMeasureOriginal: () -> Unit,
+  onMeasureBoosted: () -> Unit,
+  onRunAutoDpi: () -> Unit,
   onOpenDnsDpi: () -> Unit,
-  onOpenSpeedTest: () -> Unit,
+  onOpenSsh: () -> Unit,
   modifier: Modifier = Modifier,
 ) {
   val palette = LocalAeroPalette.current
@@ -102,8 +109,20 @@ fun DashboardScreen(
         dnsName = state.activeDns.name,
         dnsIp = state.activeDns.primaryIp,
         dpiName = state.activeDpiProfile.name,
+        dohActive = state.preferences.dohEnabled,
+        sshConnected = state.sshRuntime.phase == SshConnectionPhase.CONNECTED,
         packetsProcessed = state.telemetry.totalPacketsProcessed,
         onToggleBoost = onToggleBoost,
+      )
+
+      // Original Speed, Latency & Ping vs VPN Boosted Comparison Card
+      OriginalVsBoostedImpactCard(
+        comparison = state.boostComparison,
+        isBoostActive = state.isBoostActive,
+        livePingMs = state.networkHealth.currentPingMs,
+        liveDnsLatencyMs = state.networkHealth.dnsLatencyMs,
+        onMeasureOriginal = onMeasureOriginal,
+        onMeasureBoosted = onMeasureBoosted,
       )
 
       // Bento Grid: Real-Time Ping + Signal Strength
@@ -166,9 +185,93 @@ fun DashboardScreen(
           GlassSparklineChart(
             values = state.networkHealth.pingHistory,
             lineColor = if (state.isBoostActive) palette.accentGreen else palette.accentCyan,
-            modifier = Modifier.fillMaxWidth().height(104.dp),
+            modifier = Modifier.fillMaxWidth().height(100.dp),
             unitSuffix = "ms",
           )
+        }
+      }
+
+      // Quick Auto-DPI Strategy Finder & SSH Shortcut Row
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+      ) {
+        GlassCard(
+          modifier = Modifier.weight(1f).testTag("quick_auto_dpi_button"),
+          contentPadding = PaddingValues(14.dp),
+          onClick = onRunAutoDpi,
+        ) {
+          Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+          ) {
+            if (state.autoDpiScan.isScanning) {
+              CircularProgressIndicator(
+                modifier = Modifier.size(20.dp),
+                strokeWidth = 2.dp,
+                color = palette.accentCyan,
+              )
+            } else {
+              Icon(
+                imageVector = Icons.Rounded.AutoFixHigh,
+                contentDescription = "Auto-DPI Strategy Finder",
+                tint = palette.accentCyan,
+              )
+            }
+            Column {
+              Text(
+                text = "Auto-DPI Finder",
+                style = MaterialTheme.typography.titleMedium,
+                color = palette.textPrimary,
+                maxLines = 1,
+              )
+              Text(
+                text =
+                  if (state.autoDpiScan.isScanning) {
+                    "Testing ${state.autoDpiScan.currentIndex}/${state.autoDpiScan.totalCount}"
+                  } else {
+                    "Pick fastest bypass"
+                  },
+                style = MaterialTheme.typography.labelSmall,
+                color = palette.textSecondary,
+                maxLines = 1,
+              )
+            }
+          }
+        }
+
+        GlassCard(
+          modifier = Modifier.weight(1f).testTag("quick_ssh_card"),
+          contentPadding = PaddingValues(14.dp),
+          onClick = onOpenSsh,
+        ) {
+          Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+          ) {
+            Icon(
+              imageVector = Icons.Rounded.VpnKey,
+              contentDescription = "SSH Injector Tunnel",
+              tint =
+                if (state.sshRuntime.phase == SshConnectionPhase.CONNECTED) palette.accentGreen
+                else palette.accentViolet,
+            )
+            Column {
+              Text(
+                text = "SSH Tunnel",
+                style = MaterialTheme.typography.titleMedium,
+                color = palette.textPrimary,
+                maxLines = 1,
+              )
+              Text(
+                text = state.activeSshAccount?.name ?: "Configure account",
+                style = MaterialTheme.typography.labelSmall,
+                color = palette.textSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+              )
+            }
+          }
         }
       }
 
@@ -190,7 +293,7 @@ fun DashboardScreen(
               Icon(
                 imageVector = Icons.Rounded.Tune,
                 contentDescription = "Active DNS and DPI config",
-                tint = palette.accentBlue,
+                tint = palette.accentCyan,
                 modifier = Modifier.size(20.dp),
               )
               Text(
@@ -200,7 +303,7 @@ fun DashboardScreen(
               )
             }
             Text(
-              text = "Configure",
+              text = "Tune",
               style = MaterialTheme.typography.labelLarge,
               color = palette.accentCyan,
             )
@@ -230,7 +333,7 @@ fun DashboardScreen(
                     modifier = Modifier.size(15.dp),
                   )
                   Text(
-                    text = "DNS Resolver",
+                    text = if (state.preferences.dohEnabled) "DoH + Race" else "DNS Resolver",
                     style = MaterialTheme.typography.labelSmall,
                     color = palette.textSecondary,
                   )
@@ -245,7 +348,7 @@ fun DashboardScreen(
                 )
                 Text(
                   text = state.activeDns.primaryIp,
-                  style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
+                  style = MaterialTheme.typography.labelSmall.copy(fontFamily = UbuntuMonoFamily),
                   color = palette.accentCyan,
                 )
               }
@@ -286,7 +389,7 @@ fun DashboardScreen(
                 )
                 Text(
                   text = "${state.activeDpiProfile.desyncMethod.label} • ${state.activeDpiProfile.tlsRecordChunkBytes}B",
-                  style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
+                  style = MaterialTheme.typography.labelSmall.copy(fontFamily = UbuntuMonoFamily),
                   color = palette.accentViolet,
                   maxLines = 1,
                   overflow = TextOverflow.Ellipsis,
@@ -294,66 +397,6 @@ fun DashboardScreen(
               }
             }
           }
-        }
-      }
-
-      // Quick NetSpeed Summary Card
-      val latestSpeed = state.speedHistory.firstOrNull()
-      GlassCard(
-        modifier = Modifier.fillMaxWidth().testTag("dashboard_speed_card"),
-        onClick = onOpenSpeedTest,
-      ) {
-        Row(
-          modifier = Modifier.fillMaxWidth(),
-          horizontalArrangement = Arrangement.SpaceBetween,
-          verticalAlignment = Alignment.CenterVertically,
-        ) {
-          Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-            modifier = Modifier.weight(1f),
-          ) {
-            Box(
-              modifier =
-                Modifier
-                  .size(44.dp)
-                  .clip(RoundedCornerShape(14.dp))
-                  .background(palette.accentBlue.copy(alpha = 0.18f)),
-              contentAlignment = Alignment.Center,
-            ) {
-              Icon(
-                imageVector = Icons.Rounded.Speed,
-                contentDescription = "NetSpeed Test",
-                tint = palette.accentCyan,
-              )
-            }
-            Column {
-              Text(
-                text = "NetSpeed Verification",
-                style = MaterialTheme.typography.titleMedium,
-                color = palette.textPrimary,
-              )
-              Text(
-                text =
-                  if (latestSpeed != null) {
-                    String.format(
-                      Locale.US,
-                      "Last: %.1f↓ / %.1f↑ Mbps • %dms",
-                      latestSpeed.downloadMbps,
-                      latestSpeed.uploadMbps,
-                      latestSpeed.pingMs,
-                    )
-                  } else {
-                    "Tap to benchmark real download & upload speed"
-                  },
-                style = MaterialTheme.typography.bodyMedium,
-                color = palette.textSecondary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-              )
-            }
-          }
-          GlassPill(text = "TEST", color = palette.accentCyan, leadingIcon = Icons.Rounded.Bolt)
         }
       }
 
@@ -373,12 +416,187 @@ fun DashboardScreen(
 }
 
 @Composable
+private fun OriginalVsBoostedImpactCard(
+  comparison: BoostComparisonSnapshot,
+  isBoostActive: Boolean,
+  livePingMs: Int?,
+  liveDnsLatencyMs: Int?,
+  onMeasureOriginal: () -> Unit,
+  onMeasureBoosted: () -> Unit,
+) {
+  val palette = LocalAeroPalette.current
+  val speedGain = comparison.speedGainMbps
+  val speedPct = comparison.speedGainPercent
+  val pingGain = comparison.pingImprovementMs
+
+  GlassCard(
+    modifier = Modifier.fillMaxWidth(),
+    elevated = true,
+    accentGlow = if (isBoostActive) palette.accentGreen else palette.accentCyan,
+  ) {
+    Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
+        Text(
+          text = "Original vs VPN Speedup",
+          style = MaterialTheme.typography.titleMedium,
+          color = palette.textPrimary,
+        )
+        if (speedGain != null && speedPct != null) {
+          GlassPill(
+            text =
+              String.format(
+                Locale.US,
+                "%+.1f Mbps (%+d%%)",
+                speedGain,
+                speedPct,
+              ),
+            color = if (speedGain >= 0f) palette.accentGreen else palette.accentAmber,
+            leadingIcon = Icons.Rounded.Bolt,
+          )
+        } else {
+          GlassPill(
+            text = if (isBoostActive) "VPN ACTIVE" else "BASELINE READY",
+            color = if (isBoostActive) palette.accentGreen else palette.textSecondary,
+          )
+        }
+      }
+
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+      ) {
+        // Original (Baseline) column
+        Column(
+          modifier =
+            Modifier
+              .weight(1f)
+              .clip(RoundedCornerShape(16.dp))
+              .background(palette.glassFillElevated)
+              .padding(12.dp),
+          verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+          Text(
+            text = "Original (No VPN)",
+            style = MaterialTheme.typography.labelSmall,
+            color = palette.textSecondary,
+          )
+          Text(
+            text =
+              comparison.originalSpeedMbps?.let { String.format(Locale.US, "%.1f Mbps", it) }
+                ?: "-- Mbps",
+            style = MaterialTheme.typography.titleLarge.copy(fontFamily = UbuntuMonoFamily),
+            color = palette.textPrimary,
+          )
+          Text(
+            text =
+              "Ping ${comparison.originalPingMs ?: (!isBoostActive).let { if (it) livePingMs else null } ?: "--"}ms • Lat ${comparison.originalLatencyMs ?: (!isBoostActive).let { if (it) liveDnsLatencyMs else null } ?: "--"}ms",
+            style = MaterialTheme.typography.labelSmall.copy(fontFamily = UbuntuMonoFamily),
+            color = palette.textSecondary,
+          )
+          Spacer(Modifier.height(4.dp))
+          Box(
+            modifier =
+              Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(10.dp))
+                .background(palette.accentCyan.copy(alpha = 0.16f))
+                .clickable(enabled = !comparison.isMeasuringOriginal, onClick = onMeasureOriginal)
+                .padding(vertical = 7.dp)
+                .testTag("measure_original_button"),
+            contentAlignment = Alignment.Center,
+          ) {
+            Text(
+              text = if (comparison.isMeasuringOriginal) "Measuring..." else "Check Original",
+              style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+              color = palette.accentCyan,
+            )
+          }
+        }
+
+        // Boosted (VPN) column
+        Column(
+          modifier =
+            Modifier
+              .weight(1f)
+              .clip(RoundedCornerShape(16.dp))
+              .background(palette.glassFillElevated)
+              .border(
+                1.dp,
+                if (isBoostActive) palette.accentGreen.copy(alpha = 0.45f) else Color.Transparent,
+                RoundedCornerShape(16.dp),
+              )
+              .padding(12.dp),
+          verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+          Text(
+            text = "VPN Boosted",
+            style = MaterialTheme.typography.labelSmall,
+            color = if (isBoostActive) palette.accentGreen else palette.textSecondary,
+          )
+          Text(
+            text =
+              comparison.boostedSpeedMbps?.let { String.format(Locale.US, "%.1f Mbps", it) }
+                ?: "-- Mbps",
+            style = MaterialTheme.typography.titleLarge.copy(fontFamily = UbuntuMonoFamily),
+            color = if (isBoostActive) palette.accentGreen else palette.textPrimary,
+          )
+          Text(
+            text =
+              "Ping ${comparison.boostedPingMs ?: (if (isBoostActive) livePingMs else null) ?: "--"}ms • Lat ${comparison.boostedLatencyMs ?: (if (isBoostActive) liveDnsLatencyMs else null) ?: "--"}ms",
+            style = MaterialTheme.typography.labelSmall.copy(fontFamily = UbuntuMonoFamily),
+            color = palette.textSecondary,
+          )
+          Spacer(Modifier.height(4.dp))
+          Box(
+            modifier =
+              Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(10.dp))
+                .background(palette.accentGreen.copy(alpha = 0.16f))
+                .clickable(enabled = !comparison.isMeasuringBoosted, onClick = onMeasureBoosted)
+                .padding(vertical = 7.dp)
+                .testTag("measure_boosted_button"),
+            contentAlignment = Alignment.Center,
+          ) {
+            Text(
+              text = if (comparison.isMeasuringBoosted) "Verifying..." else "Verify Boost",
+              style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+              color = palette.accentGreen,
+            )
+          }
+        }
+      }
+
+      if (pingGain != null || comparison.statusMessage != null) {
+        Text(
+          text =
+            comparison.statusMessage
+              ?: if (pingGain != null && pingGain >= 0) {
+                "VPN Boost reduced ping by ${pingGain}ms via DoH + ByeDPI optimization"
+              } else {
+                "Ping delta: ${pingGain?.let { "${-it}ms" } ?: "--"}"
+              },
+          style = MaterialTheme.typography.labelSmall,
+          color = palette.accentGreen,
+        )
+      }
+    }
+  }
+}
+
+@Composable
 private fun BoostHeroOrbCard(
   isBoostActive: Boolean,
   uptimeSeconds: Long,
   dnsName: String,
   dnsIp: String,
   dpiName: String,
+  dohActive: Boolean,
+  sshConnected: Boolean,
   packetsProcessed: Long,
   onToggleBoost: () -> Unit,
 ) {
@@ -414,21 +632,21 @@ private fun BoostHeroOrbCard(
     modifier = Modifier.fillMaxWidth(),
     elevated = true,
     accentGlow = coreColor,
-    contentPadding = PaddingValues(vertical = 22.dp, horizontal = 18.dp),
+    contentPadding = PaddingValues(vertical = 20.dp, horizontal = 18.dp),
   ) {
     Column(
       modifier = Modifier.fillMaxWidth(),
       horizontalAlignment = Alignment.CenterHorizontally,
     ) {
       Box(
-        modifier = Modifier.size(168.dp),
+        modifier = Modifier.size(160.dp),
         contentAlignment = Alignment.Center,
       ) {
         if (isBoostActive) {
           Box(
             modifier =
               Modifier
-                .size(156.dp)
+                .size(150.dp)
                 .scale(pulse)
                 .clip(CircleShape)
                 .background(
@@ -439,9 +657,9 @@ private fun BoostHeroOrbCard(
           )
         }
 
-        Canvas(modifier = Modifier.size(148.dp)) {
+        Canvas(modifier = Modifier.size(142.dp)) {
           drawCircle(
-            color = coreColor.copy(alpha = if (isBoostActive) 0.38f else 0.18f),
+            color = coreColor.copy(alpha = if (isBoostActive) 0.42f else 0.20f),
             style = Stroke(width = 2.dp.toPx()),
           )
         }
@@ -449,7 +667,7 @@ private fun BoostHeroOrbCard(
         Box(
           modifier =
             Modifier
-              .size(124.dp)
+              .size(120.dp)
               .scale(orbScale)
               .clip(CircleShape)
               .background(
@@ -458,7 +676,7 @@ private fun BoostHeroOrbCard(
                     if (isBoostActive) {
                       listOf(palette.accentGreen, palette.accentCyan)
                     } else {
-                      listOf(palette.accentCyan.copy(alpha = 0.26f), palette.accentBlue.copy(alpha = 0.26f))
+                      listOf(palette.accentCyan.copy(alpha = 0.28f), palette.accentViolet.copy(alpha = 0.26f))
                     }
                 )
               )
@@ -466,7 +684,7 @@ private fun BoostHeroOrbCard(
                 width = 1.5.dp,
                 brush =
                   Brush.linearGradient(
-                    listOf(Color.White.copy(alpha = 0.7f), coreColor.copy(alpha = 0.3f))
+                    listOf(Color.White.copy(alpha = 0.65f), coreColor.copy(alpha = 0.35f))
                   ),
                 shape = CircleShape,
               )
@@ -478,27 +696,27 @@ private fun BoostHeroOrbCard(
             Icon(
               imageVector = Icons.Rounded.PowerSettingsNew,
               contentDescription = if (isBoostActive) "Disconnect AeroBoost" else "Activate AeroBoost",
-              tint = if (isBoostActive) Color(0xFF041C16) else palette.textPrimary,
-              modifier = Modifier.size(38.dp),
+              tint = if (isBoostActive) Color(0xFF0A1410) else palette.textPrimary,
+              modifier = Modifier.size(36.dp),
             )
             Spacer(Modifier.height(4.dp))
             Text(
               text = if (isBoostActive) "ACTIVE" else "BOOST",
               style = MaterialTheme.typography.labelLarge.copy(letterSpacing = 1.2.sp),
-              color = if (isBoostActive) Color(0xFF041C16) else palette.textPrimary,
+              color = if (isBoostActive) Color(0xFF0A1410) else palette.textPrimary,
             )
           }
         }
       }
 
-      Spacer(Modifier.height(14.dp))
+      Spacer(Modifier.height(12.dp))
 
       Text(
         text =
           if (isBoostActive) {
-            "DPI Bypass & DNS Tunnel Engaged"
+            "DoH + DPI Bypass${if (sshConnected) " + SSH" else ""} Engaged"
           } else {
-            "Tap Core to Optimize Route & DNS"
+            "Tap Core to Accelerate Network"
           },
         style = MaterialTheme.typography.titleLarge,
         color = palette.textPrimary,
@@ -511,7 +729,7 @@ private fun BoostHeroOrbCard(
         verticalAlignment = Alignment.CenterVertically,
       ) {
         GlassPill(
-          text = "$dnsName ($dnsIp)",
+          text = "${if (dohActive) "DoH" else "DNS"}: $dnsName ($dnsIp)",
           color = palette.accentCyan,
         )
         GlassPill(
@@ -521,10 +739,10 @@ private fun BoostHeroOrbCard(
       }
 
       if (isBoostActive) {
-        Spacer(Modifier.height(10.dp))
+        Spacer(Modifier.height(8.dp))
         Text(
-          text = "$packetsProcessed packets inspected & routed cleanly",
-          style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
+          text = "$packetsProcessed packets accelerated cleanly",
+          style = MaterialTheme.typography.labelSmall.copy(fontFamily = UbuntuMonoFamily),
           color = palette.accentGreen,
         )
       }
@@ -586,7 +804,7 @@ private fun LivePingCard(
       Row(verticalAlignment = Alignment.Bottom) {
         Text(
           text = if (pingMs != null) "$animatedPing" else "--",
-          style = MaterialTheme.typography.displayMedium.copy(fontFamily = JetBrainsMonoFamily),
+          style = MaterialTheme.typography.displayMedium.copy(fontFamily = UbuntuMonoFamily),
           color = palette.textPrimary,
         )
         Spacer(Modifier.width(4.dp))
@@ -601,14 +819,14 @@ private fun LivePingCard(
       Spacer(Modifier.height(8.dp))
       Text(
         text = "DNS ${dnsLatencyMs?.let { "${it}ms" } ?: "--"} • Jitter ${jitterMs}ms",
-        style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
+        style = MaterialTheme.typography.labelSmall.copy(fontFamily = UbuntuMonoFamily),
         color = palette.textSecondary,
         maxLines = 1,
         overflow = TextOverflow.Ellipsis,
       )
       Text(
         text = String.format(Locale.US, "Loss %.0f%%", lossPercent),
-        style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
+        style = MaterialTheme.typography.labelSmall.copy(fontFamily = UbuntuMonoFamily),
         color = if (lossPercent > 0f) palette.accentAmber else palette.accentGreen,
       )
     }
@@ -705,7 +923,7 @@ private fun SignalStrengthCard(
           )
           Text(
             text = signalDbm?.let { "$it dBm" } ?: transportKind.label,
-            style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
+            style = MaterialTheme.typography.labelSmall.copy(fontFamily = UbuntuMonoFamily),
             color = palette.textSecondary,
           )
         }

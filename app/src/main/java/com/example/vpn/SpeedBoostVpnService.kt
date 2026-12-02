@@ -15,6 +15,7 @@ import com.example.MainActivity
 import com.example.R
 import com.example.model.DpiStrategyConfig
 import com.example.model.PresetDpiProfiles
+import com.example.model.SshAccountConfig
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import kotlinx.coroutines.CoroutineScope
@@ -48,11 +49,17 @@ class SpeedBoostVpnService : VpnService() {
       ACTION_UPDATE_CONFIG -> {
         val primaryDns = intent.getStringExtra(EXTRA_PRIMARY_DNS) ?: "1.1.1.1"
         val secondaryDns = intent.getStringExtra(EXTRA_SECONDARY_DNS) ?: "1.0.0.1"
+        val dohUrl = intent.getStringExtra(EXTRA_DOH_URL) ?: "https://cloudflare-dns.com/dns-query"
         val caching = intent.getBooleanExtra(EXTRA_DNS_CACHING, true)
+        val doh = intent.getBooleanExtra(EXTRA_DOH_ENABLED, true)
+        val race = intent.getBooleanExtra(EXTRA_RACE_ENABLED, true)
         dnsRelay?.apply {
           primaryDnsIp = primaryDns
           secondaryDnsIp = secondaryDns
+          dohEndpoint = dohUrl
           cachingEnabled = caching
+          dohEnabled = doh
+          parallelRaceEnabled = race
         }
         dpiProxy?.config = activeDpiConfig
         return START_STICKY
@@ -60,10 +67,14 @@ class SpeedBoostVpnService : VpnService() {
       else -> {
         val primaryDns = intent?.getStringExtra(EXTRA_PRIMARY_DNS) ?: "1.1.1.1"
         val secondaryDns = intent?.getStringExtra(EXTRA_SECONDARY_DNS) ?: "1.0.0.1"
+        val dohUrl = intent?.getStringExtra(EXTRA_DOH_URL) ?: "https://cloudflare-dns.com/dns-query"
         val caching = intent?.getBooleanExtra(EXTRA_DNS_CACHING, true) ?: true
+        val doh = intent?.getBooleanExtra(EXTRA_DOH_ENABLED, true) ?: true
+        val race = intent?.getBooleanExtra(EXTRA_RACE_ENABLED, true) ?: true
         val proxyEnabled = intent?.getBooleanExtra(EXTRA_PROXY_ENABLED, true) ?: true
+        val sshEnabled = intent?.getBooleanExtra(EXTRA_SSH_ENABLED, false) ?: false
         startForegroundNotification()
-        startTunnel(primaryDns, secondaryDns, caching, proxyEnabled)
+        startTunnel(primaryDns, secondaryDns, dohUrl, caching, doh, race, proxyEnabled, sshEnabled)
         return START_STICKY
       }
     }
@@ -124,8 +135,12 @@ class SpeedBoostVpnService : VpnService() {
   private fun startTunnel(
     primaryDns: String,
     secondaryDns: String,
+    dohUrl: String,
     caching: Boolean,
+    dohEnabled: Boolean,
+    parallelRaceEnabled: Boolean,
     proxyEnabled: Boolean,
+    sshEnabled: Boolean,
   ) {
     stopTunnelResourcesOnly()
     startedAtMs = System.currentTimeMillis()
@@ -135,7 +150,7 @@ class SpeedBoostVpnService : VpnService() {
 
     val builder =
       Builder()
-        .setSession("AeroBoost DNS & DPI")
+        .setSession("AeroBoost DoH + DPI + SSH")
         .setMtu(1500)
         .addAddress("10.10.10.1", 32)
         .addDnsServer("10.10.10.2")
@@ -168,12 +183,15 @@ class SpeedBoostVpnService : VpnService() {
             tunOutput = tunOut,
             primaryDnsIp = primaryDns,
             secondaryDnsIp = secondaryDns,
+            dohEndpoint = dohUrl,
             cachingEnabled = caching,
+            dohEnabled = dohEnabled,
+            parallelRaceEnabled = parallelRaceEnabled,
           )
         dnsRelay = relay
         relay.start(this)
 
-        if (proxyEnabled) {
+        if (proxyEnabled || sshEnabled) {
           val proxy =
             LocalDpiProxyServer(
               config = activeDpiConfig,
@@ -181,6 +199,16 @@ class SpeedBoostVpnService : VpnService() {
             )
           dpiProxy = proxy
           proxy.start(this)
+        }
+
+        if (sshEnabled) {
+          activeSshAccount?.let { account ->
+            SshTunnelManager.connect(
+              account = account,
+              localProxyPort = activeDpiConfig.proxyPort,
+              protectSocket = { sock -> protect(sock) },
+            )
+          }
         }
       }
 
@@ -202,6 +230,9 @@ class SpeedBoostVpnService : VpnService() {
     dpiProxy?.stop()
     dpiProxy = null
     dnsRelay = null
+    if (SshTunnelManager.isConnected()) {
+      SshTunnelManager.disconnect()
+    }
     runCatching { tunInterface?.close() }
     tunInterface = null
   }
@@ -238,10 +269,15 @@ class SpeedBoostVpnService : VpnService() {
     const val ACTION_UPDATE_CONFIG = "com.example.vpn.UPDATE_CONFIG"
     const val EXTRA_PRIMARY_DNS = "extra_primary_dns"
     const val EXTRA_SECONDARY_DNS = "extra_secondary_dns"
+    const val EXTRA_DOH_URL = "extra_doh_url"
     const val EXTRA_DNS_CACHING = "extra_dns_caching"
+    const val EXTRA_DOH_ENABLED = "extra_doh_enabled"
+    const val EXTRA_RACE_ENABLED = "extra_race_enabled"
     const val EXTRA_PROXY_ENABLED = "extra_proxy_enabled"
+    const val EXTRA_SSH_ENABLED = "extra_ssh_enabled"
 
     @Volatile var activeDpiConfig: DpiStrategyConfig = PresetDpiProfiles.defaults.first()
+    @Volatile var activeSshAccount: SshAccountConfig? = null
 
     private val _isRunning = MutableStateFlow(false)
     val isRunning: StateFlow<Boolean> = _isRunning.asStateFlow()
@@ -250,18 +286,28 @@ class SpeedBoostVpnService : VpnService() {
       context: Context,
       primaryDns: String,
       secondaryDns: String,
+      dohUrl: String,
       caching: Boolean,
+      dohEnabled: Boolean,
+      parallelRaceEnabled: Boolean,
       proxyEnabled: Boolean,
       dpiConfig: DpiStrategyConfig,
+      sshAccount: SshAccountConfig? = null,
+      sshEnabled: Boolean = false,
     ) {
       activeDpiConfig = dpiConfig
+      activeSshAccount = sshAccount
       val intent =
         Intent(context, SpeedBoostVpnService::class.java).apply {
           action = ACTION_START
           putExtra(EXTRA_PRIMARY_DNS, primaryDns)
           putExtra(EXTRA_SECONDARY_DNS, secondaryDns)
+          putExtra(EXTRA_DOH_URL, dohUrl)
           putExtra(EXTRA_DNS_CACHING, caching)
+          putExtra(EXTRA_DOH_ENABLED, dohEnabled)
+          putExtra(EXTRA_RACE_ENABLED, parallelRaceEnabled)
           putExtra(EXTRA_PROXY_ENABLED, proxyEnabled)
+          putExtra(EXTRA_SSH_ENABLED, sshEnabled)
         }
       if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
         context.startForegroundService(intent)
@@ -274,7 +320,10 @@ class SpeedBoostVpnService : VpnService() {
       context: Context,
       primaryDns: String,
       secondaryDns: String,
+      dohUrl: String,
       caching: Boolean,
+      dohEnabled: Boolean,
+      parallelRaceEnabled: Boolean,
       dpiConfig: DpiStrategyConfig,
     ) {
       activeDpiConfig = dpiConfig
@@ -284,7 +333,10 @@ class SpeedBoostVpnService : VpnService() {
           action = ACTION_UPDATE_CONFIG
           putExtra(EXTRA_PRIMARY_DNS, primaryDns)
           putExtra(EXTRA_SECONDARY_DNS, secondaryDns)
+          putExtra(EXTRA_DOH_URL, dohUrl)
           putExtra(EXTRA_DNS_CACHING, caching)
+          putExtra(EXTRA_DOH_ENABLED, dohEnabled)
+          putExtra(EXTRA_RACE_ENABLED, parallelRaceEnabled)
         }
       context.startService(intent)
     }

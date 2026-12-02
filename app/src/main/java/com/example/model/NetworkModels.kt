@@ -23,35 +23,55 @@ data class NetworkHealthState(
   val isOnline: Boolean = true,
 )
 
-enum class SpeedTestPhase(val label: String) {
-  IDLE("Ready to Benchmark"),
-  PING("Measuring Latency & Jitter"),
-  DOWNLOAD("Testing Download Bandwidth"),
-  UPLOAD("Testing Upload Bandwidth"),
-  COMPLETE("Benchmark Complete"),
-  ERROR("Connection Interrupted"),
+data class BoostComparisonSnapshot(
+  val originalSpeedMbps: Float? = null,
+  val originalPingMs: Int? = null,
+  val originalLatencyMs: Int? = null,
+  val boostedSpeedMbps: Float? = null,
+  val boostedPingMs: Int? = null,
+  val boostedLatencyMs: Int? = null,
+  val isMeasuringOriginal: Boolean = false,
+  val isMeasuringBoosted: Boolean = false,
+  val statusMessage: String? = null,
+) {
+  val speedGainMbps: Float?
+    get() = if (originalSpeedMbps != null && boostedSpeedMbps != null) boostedSpeedMbps - originalSpeedMbps else null
+
+  val speedGainPercent: Int?
+    get() =
+      if (originalSpeedMbps != null && boostedSpeedMbps != null && originalSpeedMbps > 0.05f) {
+        (((boostedSpeedMbps - originalSpeedMbps) / originalSpeedMbps) * 100f).toInt()
+      } else null
+
+  val pingImprovementMs: Int?
+    get() = if (originalPingMs != null && boostedPingMs != null) originalPingMs - boostedPingMs else null
 }
 
-data class SpeedTestState(
-  val phase: SpeedTestPhase = SpeedTestPhase.IDLE,
-  val progress: Float = 0f,
-  val liveMbps: Float = 0f,
-  val downloadMbps: Float = 0f,
-  val uploadMbps: Float = 0f,
-  val pingMs: Int = 0,
-  val jitterMs: Int = 0,
-  val endpointName: String = "Cloudflare Anycast Edge",
-  val boostActive: Boolean = false,
-  val errorMessage: String? = null,
-  val liveSamples: List<Float> = emptyList(),
+data class StrategyProbeCandidateResult(
+  val profile: DpiStrategyConfig,
+  val passed: Boolean,
+  val latencyMs: Int,
+  val detail: String,
+)
+
+data class AutoDpiScanState(
+  val isScanning: Boolean = false,
+  val currentIndex: Int = 0,
+  val totalCount: Int = 0,
+  val currentProfileName: String = "",
+  val targetEndpoint: String = "cloudflare.com:443",
+  val results: List<StrategyProbeCandidateResult> = emptyList(),
+  val winnerProfile: DpiStrategyConfig? = null,
 )
 
 enum class PacketActionType(val badge: String) {
   DNS_CACHE_HIT("DNS CACHE"),
+  DNS_DOH_RELAY("DOH HTTPS"),
   DNS_FORWARDED("DNS RELAY"),
   TLS_RECORD_SPLIT("TLS SPLIT"),
   TCP_DESYNC_SPLIT("TCP DESYNC"),
   HTTP_HEADER_MOD("HTTP MOD"),
+  SSH_TUNNEL_CHANNEL("SSH TUNNEL"),
   BYPASS_PROBE("PROBE OK"),
 }
 
@@ -71,9 +91,11 @@ data class TelemetrySnapshot(
   val totalPacketsProcessed: Long = 0L,
   val dnsQueriesResolved: Long = 0L,
   val dnsCacheHits: Long = 0L,
+  val dohQueriesResolved: Long = 0L,
   val tcpSplitsApplied: Long = 0L,
   val tlsRecordsFragmented: Long = 0L,
   val httpHeadersNormalized: Long = 0L,
+  val sshChannelsOpened: Long = 0L,
   val bytesInspected: Long = 0L,
   val packetsPerSecond: Int = 0,
   val throughputSeries: List<Float> = emptyList(),

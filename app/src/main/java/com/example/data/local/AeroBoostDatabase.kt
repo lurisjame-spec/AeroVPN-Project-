@@ -11,8 +11,9 @@ import androidx.room.RoomDatabase
     CustomDnsEntity::class,
     DpiProfileEntity::class,
     BoostSessionRecord::class,
+    SshAccountEntity::class,
   ],
-  version = 1,
+  version = 2,
   exportSchema = false,
 )
 abstract class AeroBoostDatabase : RoomDatabase() {
@@ -29,6 +30,7 @@ abstract class AeroBoostDatabase : RoomDatabase() {
               AeroBoostDatabase::class.java,
               "aeroboost_database.db",
             )
+            .fallbackToDestructiveMigration(true)
             .build()
         INSTANCE = instance
         instance

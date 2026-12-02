@@ -24,6 +24,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.AutoFixHigh
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Dns
@@ -35,6 +36,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
@@ -59,13 +61,14 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.model.AutoDpiScanState
 import com.example.model.DesyncMethod
 import com.example.model.DnsServerOption
 import com.example.model.DpiStrategyConfig
 import com.example.ui.components.GlassCard
 import com.example.ui.components.GlassPill
-import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.LocalAeroPalette
+import com.example.ui.theme.UbuntuMonoFamily
 import com.example.viewmodel.AeroBoostUiState
 
 @Composable
@@ -76,15 +79,18 @@ fun DpiDnsConfigScreen(
   onDeleteCustomDns: (String) -> Unit,
   onBenchmarkDns: () -> Unit,
   onSetDnsCaching: (Boolean) -> Unit,
+  onSetDohEnabled: (Boolean) -> Unit,
+  onSetParallelDnsRace: (Boolean) -> Unit,
   onSetLocalProxy: (Boolean) -> Unit,
   onSelectDpiProfile: (String) -> Unit,
   onSaveDpiProfile: (DpiStrategyConfig) -> Unit,
   onDeleteDpiProfile: (String) -> Unit,
   onProbeDpi: (DpiStrategyConfig) -> Unit,
+  onRunAutoDpiFinder: (String) -> Unit,
   modifier: Modifier = Modifier,
 ) {
   val palette = LocalAeroPalette.current
-  var selectedSubTab by remember { mutableIntStateOf(0) } // 0 = DNS, 1 = ByeDPI Rules
+  var selectedSubTab by remember { mutableIntStateOf(0) }
   var showAddDnsDialog by remember { mutableStateOf(false) }
 
   Column(
@@ -92,7 +98,6 @@ fun DpiDnsConfigScreen(
     horizontalAlignment = Alignment.CenterHorizontally,
   ) {
     Column(modifier = Modifier.widthIn(max = 600.dp).fillMaxWidth()) {
-      // iOS Glass Segmented Control
       Row(
         modifier =
           Modifier
@@ -103,7 +108,7 @@ fun DpiDnsConfigScreen(
             .padding(4.dp),
         horizontalArrangement = Arrangement.spacedBy(6.dp),
       ) {
-        listOf("DNS Optimizer", "ByeDPI Rules").forEachIndexed { idx, label ->
+        listOf("DNS Optimizer", "ByeDPI & Auto-Finder").forEachIndexed { idx, label ->
           val active = selectedSubTab == idx
           Box(
             modifier =
@@ -135,11 +140,15 @@ fun DpiDnsConfigScreen(
             servers = state.dnsServers,
             selectedId = state.activeDns.id,
             dnsCachingEnabled = state.preferences.dnsCachingEnabled,
+            dohEnabled = state.preferences.dohEnabled,
+            parallelRaceEnabled = state.preferences.parallelDnsRaceEnabled,
             isBenchmarking = state.isBenchmarkingDns,
             onSelectDns = onSelectDns,
             onDeleteCustomDns = onDeleteCustomDns,
             onBenchmarkDns = onBenchmarkDns,
             onSetDnsCaching = onSetDnsCaching,
+            onSetDohEnabled = onSetDohEnabled,
+            onSetParallelRace = onSetParallelDnsRace,
             onOpenAddDns = { showAddDnsDialog = true },
           )
         } else {
@@ -149,11 +158,13 @@ fun DpiDnsConfigScreen(
             localProxyEnabled = state.preferences.localProxyEnabled,
             isProbing = state.isProbingDpi,
             lastProbe = state.lastProbeResult,
+            autoDpiScan = state.autoDpiScan,
             onSetLocalProxy = onSetLocalProxy,
             onSelectProfile = onSelectDpiProfile,
             onSaveProfile = onSaveDpiProfile,
             onDeleteProfile = onDeleteDpiProfile,
             onProbe = onProbeDpi,
+            onRunAutoDpiFinder = onRunAutoDpiFinder,
           )
         }
       }
@@ -176,11 +187,15 @@ private fun DnsConfigPane(
   servers: List<DnsServerOption>,
   selectedId: String,
   dnsCachingEnabled: Boolean,
+  dohEnabled: Boolean,
+  parallelRaceEnabled: Boolean,
   isBenchmarking: Boolean,
   onSelectDns: (String) -> Unit,
   onDeleteCustomDns: (String) -> Unit,
   onBenchmarkDns: () -> Unit,
   onSetDnsCaching: (Boolean) -> Unit,
+  onSetDohEnabled: (Boolean) -> Unit,
+  onSetParallelRace: (Boolean) -> Unit,
   onOpenAddDns: () -> Unit,
 ) {
   val palette = LocalAeroPalette.current
@@ -192,7 +207,6 @@ private fun DnsConfigPane(
     modifier = Modifier.fillMaxSize().verticalScroll(scroll),
     verticalArrangement = Arrangement.spacedBy(12.dp),
   ) {
-    // Action Row: Benchmark + Add Custom DNS
     Row(
       modifier = Modifier.fillMaxWidth(),
       horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -256,39 +270,30 @@ private fun DnsConfigPane(
       }
     }
 
-    // Local DNS Cache Toggle
+    // AI-Recommended DNS Speedup Toggles
     GlassCard(modifier = Modifier.fillMaxWidth(), contentPadding = PaddingValues(16.dp)) {
-      Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically,
-      ) {
-        Column(modifier = Modifier.weight(1f)) {
-          Text(
-            text = "Zero-Latency DNS Cache",
-            style = MaterialTheme.typography.titleMedium,
-            color = palette.textPrimary,
-          )
-          Text(
-            text = "Caches resolved DNS records locally in RAM for <1ms hits",
-            style = MaterialTheme.typography.bodyMedium,
-            color = palette.textSecondary,
-          )
-        }
-        Spacer(Modifier.width(12.dp))
-        Switch(
+      Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        RuleSwitchRow(
+          title = "Encrypted DNS-over-HTTPS (DoH)",
+          subtitle = "Bypasses ISP port-53 DNS hijacking via HTTPS",
+          checked = dohEnabled,
+          onCheckedChange = onSetDohEnabled,
+        )
+        RuleSwitchRow(
+          title = "Parallel Fastest-DNS Racing",
+          subtitle = "Races DoH + Primary + Secondary and picks first reply",
+          checked = parallelRaceEnabled,
+          onCheckedChange = onSetParallelRace,
+        )
+        RuleSwitchRow(
+          title = "Zero-Latency RAM DNS Cache",
+          subtitle = "Resolves repeat domain lookups in <1ms locally",
           checked = dnsCachingEnabled,
           onCheckedChange = onSetDnsCaching,
-          colors =
-            SwitchDefaults.colors(
-              checkedThumbColor = Color.White,
-              checkedTrackColor = palette.accentCyan,
-            ),
         )
       }
     }
 
-    // DNS Server List
     servers.forEach { server ->
       val selected = server.id == selectedId
       val isFastest = server.id == fastestId
@@ -343,7 +348,7 @@ private fun DnsConfigPane(
               }
               Text(
                 text = "${server.primaryIp}  •  ${server.secondaryIp}",
-                style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
+                style = MaterialTheme.typography.labelSmall.copy(fontFamily = UbuntuMonoFamily),
                 color = palette.accentCyan,
               )
               Text(
@@ -398,16 +403,19 @@ private fun ByeDpiConfigPane(
   localProxyEnabled: Boolean,
   isProbing: Boolean,
   lastProbe: com.example.network.DpiProbeResult?,
+  autoDpiScan: AutoDpiScanState,
   onSetLocalProxy: (Boolean) -> Unit,
   onSelectProfile: (String) -> Unit,
   onSaveProfile: (DpiStrategyConfig) -> Unit,
   onDeleteProfile: (String) -> Unit,
   onProbe: (DpiStrategyConfig) -> Unit,
+  onRunAutoDpiFinder: (String) -> Unit,
 ) {
   val palette = LocalAeroPalette.current
   val scroll = rememberScrollState()
   var draft by remember(activeProfile.id) { mutableStateOf(activeProfile) }
   var showSaveDialog by remember { mutableStateOf(false) }
+  var targetEndpoint by remember { mutableStateOf("cloudflare.com") }
 
   LaunchedEffect(activeProfile) {
     draft = activeProfile
@@ -417,6 +425,128 @@ private fun ByeDpiConfigPane(
     modifier = Modifier.fillMaxSize().verticalScroll(scroll),
     verticalArrangement = Arrangement.spacedBy(12.dp),
   ) {
+    // Auto-DPI Strategy Finder Card
+    GlassCard(
+      modifier = Modifier.fillMaxWidth(),
+      elevated = true,
+      accentGlow = palette.accentCyan,
+    ) {
+      Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.SpaceBetween,
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+          ) {
+            Icon(
+              imageVector = Icons.Rounded.AutoFixHigh,
+              contentDescription = "Auto-DPI Strategy Finder",
+              tint = palette.accentCyan,
+            )
+            Text(
+              text = "Auto-DPI Strategy Finder",
+              style = MaterialTheme.typography.titleMedium,
+              color = palette.textPrimary,
+            )
+          }
+          if (autoDpiScan.winnerProfile != null) {
+            GlassPill(text = "APPLIED", color = palette.accentGreen)
+          }
+        }
+
+        Text(
+          text = "Tests Split, Disorder, Fake SNI, OOB, and TLS Record Split sequentially and auto-applies the fastest passing strategy.",
+          style = MaterialTheme.typography.bodyMedium,
+          color = palette.textSecondary,
+        )
+
+        OutlinedTextField(
+          value = targetEndpoint,
+          onValueChange = { targetEndpoint = it },
+          label = { Text("Target Endpoint Host") },
+          singleLine = true,
+          modifier = Modifier.fillMaxWidth(),
+        )
+
+        Box(
+          modifier =
+            Modifier
+              .fillMaxWidth()
+              .height(48.dp)
+              .clip(RoundedCornerShape(24.dp))
+              .background(Brush.horizontalGradient(listOf(palette.accentCyan, palette.accentViolet)))
+              .clickable(enabled = !autoDpiScan.isScanning) { onRunAutoDpiFinder(targetEndpoint) }
+              .testTag("run_auto_dpi_finder_button"),
+          contentAlignment = Alignment.Center,
+        ) {
+          Text(
+            text =
+              if (autoDpiScan.isScanning) {
+                "Scanning ${autoDpiScan.currentProfileName} (${autoDpiScan.currentIndex}/${autoDpiScan.totalCount})..."
+              } else {
+                "Find & Apply Fastest DPI Strategy"
+              },
+            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+            color = Color.White,
+          )
+        }
+
+        if (autoDpiScan.isScanning && autoDpiScan.totalCount > 0) {
+          LinearProgressIndicator(
+            progress = { autoDpiScan.currentIndex.toFloat() / autoDpiScan.totalCount.toFloat() },
+            modifier = Modifier.fillMaxWidth().clip(CircleShape),
+            color = palette.accentCyan,
+          )
+        }
+
+        if (autoDpiScan.results.isNotEmpty()) {
+          Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            autoDpiScan.results.forEach { res ->
+              val isWinner = res.profile.id == autoDpiScan.winnerProfile?.id
+              Row(
+                modifier =
+                  Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(
+                      if (isWinner) palette.accentGreen.copy(alpha = 0.14f)
+                      else palette.glassFillElevated
+                    )
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+              ) {
+                Column(modifier = Modifier.weight(1f)) {
+                  Text(
+                    text = res.profile.name,
+                    style = MaterialTheme.typography.labelLarge,
+                    color = if (isWinner) palette.accentGreen else palette.textPrimary,
+                  )
+                  Text(
+                    text = res.profile.desyncMethod.label,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = palette.textSecondary,
+                  )
+                }
+                GlassPill(
+                  text = if (res.passed) "${res.latencyMs}ms" else "FAIL",
+                  color =
+                    when {
+                      isWinner -> palette.accentGreen
+                      res.passed -> palette.accentCyan
+                      else -> palette.accentRed
+                    },
+                )
+              }
+            }
+          }
+        }
+      }
+    }
+
     // Local ByeDPI Proxy Switch
     GlassCard(modifier = Modifier.fillMaxWidth(), contentPadding = PaddingValues(16.dp)) {
       Row(
@@ -448,7 +578,6 @@ private fun ByeDpiConfigPane(
       }
     }
 
-    // Strategy Profile Carousel
     Text(
       text = "Strategy Presets & Profiles",
       style = MaterialTheme.typography.labelLarge,
@@ -488,10 +617,7 @@ private fun ByeDpiConfigPane(
               imageVector = Icons.Rounded.DeleteOutline,
               contentDescription = "Delete profile",
               tint = palette.accentRed,
-              modifier =
-                Modifier
-                  .size(16.dp)
-                  .clickable { onDeleteProfile(profile.id) },
+              modifier = Modifier.size(16.dp).clickable { onDeleteProfile(profile.id) },
             )
           }
         }
@@ -507,7 +633,6 @@ private fun ByeDpiConfigPane(
           color = palette.textPrimary,
         )
 
-        // Desync Method Selector
         Text(
           text = "Desync Technique",
           style = MaterialTheme.typography.labelLarge,
@@ -549,7 +674,6 @@ private fun ByeDpiConfigPane(
           color = palette.textSecondary,
         )
 
-        // Split Position Slider
         Column {
           Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             Text(
@@ -559,7 +683,7 @@ private fun ByeDpiConfigPane(
             )
             Text(
               text = "${draft.splitPosition} bytes ${if (draft.splitAtSni) "(+SNI)" else ""}",
-              style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
+              style = MaterialTheme.typography.labelSmall.copy(fontFamily = UbuntuMonoFamily),
               color = palette.accentCyan,
             )
           }
@@ -596,7 +720,7 @@ private fun ByeDpiConfigPane(
               )
               Text(
                 text = "${draft.tlsRecordChunkBytes} bytes",
-                style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
+                style = MaterialTheme.typography.labelSmall.copy(fontFamily = UbuntuMonoFamily),
                 color = palette.accentViolet,
               )
             }
@@ -632,7 +756,6 @@ private fun ByeDpiConfigPane(
       }
     }
 
-    // Live ByeDPI Command Line Preview
     GlassCard(modifier = Modifier.fillMaxWidth(), contentPadding = PaddingValues(14.dp)) {
       Column(modifier = Modifier.fillMaxWidth()) {
         Row(
@@ -654,13 +777,12 @@ private fun ByeDpiConfigPane(
         Spacer(Modifier.height(6.dp))
         Text(
           text = draft.toByeDpiCommandString(),
-          style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
+          style = MaterialTheme.typography.labelSmall.copy(fontFamily = UbuntuMonoFamily),
           color = palette.accentGreen,
         )
       }
     }
 
-    // Probe Result Banner
     if (lastProbe != null) {
       GlassCard(
         modifier = Modifier.fillMaxWidth(),
@@ -669,13 +791,12 @@ private fun ByeDpiConfigPane(
       ) {
         Text(
           text = lastProbe.summary,
-          style = MaterialTheme.typography.bodyMedium.copy(fontFamily = JetBrainsMonoFamily),
+          style = MaterialTheme.typography.bodyMedium.copy(fontFamily = UbuntuMonoFamily),
           color = if (lastProbe.success) palette.accentGreen else palette.accentRed,
         )
       }
     }
 
-    // Test Strategy + Save Profile Buttons
     Row(
       modifier = Modifier.fillMaxWidth(),
       horizontalArrangement = Arrangement.spacedBy(10.dp),

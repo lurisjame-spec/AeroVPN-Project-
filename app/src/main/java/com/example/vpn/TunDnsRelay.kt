@@ -7,15 +7,26 @@ import java.io.FileOutputStream
 import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.InetAddress
+import java.net.Socket
 import java.util.LinkedHashMap
+import java.util.concurrent.TimeUnit
+import javax.net.SocketFactory
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 
 /**
- * Parses IPv4 + UDP DNS packets coming from the TUN interface, answers from an in-memory TTL
- * cache or relays them over a VpnService-protected DatagramSocket to the user's chosen DNS server.
+ * Parses IPv4 + UDP DNS packets coming from the TUN interface.
+ * Supports:
+ * - Instant in-memory RAM cache (<1ms hits)
+ * - Encrypted DNS-over-HTTPS (DoH) relay via OkHttp on protected sockets
+ * - Parallel fastest-DNS racing (races DoH / Primary / Secondary resolvers for minimum latency)
  */
 class TunDnsRelay(
   private val vpnService: VpnService,
@@ -23,18 +34,52 @@ class TunDnsRelay(
   private val tunOutput: FileOutputStream,
   @Volatile var primaryDnsIp: String,
   @Volatile var secondaryDnsIp: String,
+  @Volatile var dohEndpoint: String,
   @Volatile var cachingEnabled: Boolean = true,
+  @Volatile var dohEnabled: Boolean = true,
+  @Volatile var parallelRaceEnabled: Boolean = true,
 ) {
   private data class CacheEntry(val payload: ByteArray, val expiresAtMs: Long)
 
   private val cache =
-    object : LinkedHashMap<String, CacheEntry>(128, 0.75f, true) {
+    object : LinkedHashMap<String, CacheEntry>(192, 0.75f, true) {
       override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, CacheEntry>?): Boolean {
-        return size > 200
+        return size > 300
       }
     }
 
   private val writeLock = Any()
+
+  private val protectedSocketFactory =
+    object : SocketFactory() {
+      override fun createSocket(): Socket = Socket().also { vpnService.protect(it) }
+
+      override fun createSocket(host: String?, port: Int): Socket =
+        Socket().also {
+          vpnService.protect(it)
+          if (host != null) it.connect(java.net.InetSocketAddress(host, port), 2500)
+        }
+
+      override fun createSocket(host: String?, port: Int, localHost: InetAddress?, localPort: Int) =
+        createSocket(host, port)
+
+      override fun createSocket(host: InetAddress?, port: Int) =
+        createSocket(host?.hostAddress, port)
+
+      override fun createSocket(
+        address: InetAddress?,
+        port: Int,
+        localAddress: InetAddress?,
+        localPort: Int,
+      ) = createSocket(address?.hostAddress, port)
+    }
+
+  private val dohClient =
+    OkHttpClient.Builder()
+      .socketFactory(protectedSocketFactory)
+      .connectTimeout(2500, TimeUnit.MILLISECONDS)
+      .readTimeout(2500, TimeUnit.MILLISECONDS)
+      .build()
 
   fun start(scope: CoroutineScope) {
     scope.launch(Dispatchers.IO) {
@@ -48,12 +93,12 @@ class TunDnsRelay(
           }
         if (length <= 0) continue
         val packet = buffer.copyOf(length)
-        launch(Dispatchers.IO) { handleIpPacket(packet) }
+        launch(Dispatchers.IO) { handleIpPacket(scope, packet) }
       }
     }
   }
 
-  private fun handleIpPacket(packet: ByteArray) {
+  private suspend fun handleIpPacket(scope: CoroutineScope, packet: ByteArray) {
     if (packet.size < 28) return
     val version = (packet[0].toInt() ushr 4) and 0x0F
     if (version != 4) return
@@ -62,7 +107,7 @@ class TunDnsRelay(
     if (ihl < 20 || packet.size < ihl + 8) return
 
     val protocol = packet[9].toInt() and 0xFF
-    if (protocol != 17) return // UDP only
+    if (protocol != 17) return
 
     val srcIp = packet.copyOfRange(12, 16)
     val dstIp = packet.copyOfRange(16, 20)
@@ -89,21 +134,14 @@ class TunDnsRelay(
         }
       if (cached != null && cached.payload.size >= 12) {
         val responseDns = cached.payload.copyOf()
-        // Copy Transaction ID from incoming query
         responseDns[0] = dnsQuery[0]
         responseDns[1] = dnsQuery[1]
-        sendUdpResponseToTun(
-          srcIp = dstIp,
-          dstIp = srcIp,
-          srcPort = dstPort,
-          dstPort = srcPort,
-          payload = responseDns,
-        )
+        sendUdpResponseToTun(dstIp, srcIp, dstPort, srcPort, responseDns)
         TelemetryBus.recordEvent(
           protocol = "DNS",
           target = domainName.ifBlank { primaryDnsIp },
           action = PacketActionType.DNS_CACHE_HIT,
-          detail = "Cached <1ms • $primaryDnsIp",
+          detail = "RAM Cache <1ms • $primaryDnsIp",
           latencyMs = 0,
           byteCount = dnsQuery.size + responseDns.size,
         )
@@ -112,32 +150,91 @@ class TunDnsRelay(
     }
 
     val startNs = System.nanoTime()
-    val dnsResponse =
-      forwardUdpDnsQuery(dnsQuery, primaryDnsIp)
-        ?: secondaryDnsIp.takeIf { it.isNotBlank() }?.let { forwardUdpDnsQuery(dnsQuery, it) }
-
-    if (dnsResponse != null) {
+    val resolution = resolveFastest(scope, dnsQuery)
+    if (resolution != null) {
+      val (dnsResponse, viaDoh, resolverLabel) = resolution
       val rttMs = ((System.nanoTime() - startNs) / 1_000_000L).toInt().coerceAtLeast(1)
       if (cachingEnabled && dnsResponse.size >= 12) {
         synchronized(cache) {
-          cache[cacheKey] = CacheEntry(dnsResponse.copyOf(), System.currentTimeMillis() + 60_000L)
+          cache[cacheKey] = CacheEntry(dnsResponse.copyOf(), System.currentTimeMillis() + 90_000L)
         }
       }
-      sendUdpResponseToTun(
-        srcIp = dstIp,
-        dstIp = srcIp,
-        srcPort = dstPort,
-        dstPort = srcPort,
-        payload = dnsResponse,
-      )
+      sendUdpResponseToTun(dstIp, srcIp, dstPort, srcPort, dnsResponse)
       TelemetryBus.recordEvent(
-        protocol = "DNS",
-        target = domainName.ifBlank { primaryDnsIp },
-        action = PacketActionType.DNS_FORWARDED,
-        detail = "Resolved via $primaryDnsIp",
+        protocol = if (viaDoh) "DoH" else "DNS",
+        target = domainName.ifBlank { resolverLabel },
+        action = if (viaDoh) PacketActionType.DNS_DOH_RELAY else PacketActionType.DNS_FORWARDED,
+        detail = if (viaDoh) "Encrypted DoH • $resolverLabel" else "Fastest UDP • $resolverLabel",
         latencyMs = rttMs,
         byteCount = dnsQuery.size + dnsResponse.size,
       )
+    }
+  }
+
+  private suspend fun resolveFastest(
+    scope: CoroutineScope,
+    query: ByteArray,
+  ): Triple<ByteArray, Boolean, String>? {
+    if (!parallelRaceEnabled) {
+      if (dohEnabled && dohEndpoint.startsWith("https://")) {
+        forwardDohQuery(query, dohEndpoint)?.let { return Triple(it, true, primaryDnsIp) }
+      }
+      forwardUdpDnsQuery(query, primaryDnsIp)?.let { return Triple(it, false, primaryDnsIp) }
+      return secondaryDnsIp.takeIf { it.isNotBlank() }?.let { sec ->
+        forwardUdpDnsQuery(query, sec)?.let { Triple(it, false, sec) }
+      }
+    }
+
+    val winner = CompletableDeferred<Triple<ByteArray, Boolean, String>?>()
+    val jobs = buildList {
+      if (dohEnabled && dohEndpoint.startsWith("https://")) {
+        add(
+          scope.launch(Dispatchers.IO) {
+            forwardDohQuery(query, dohEndpoint)?.let { winner.complete(Triple(it, true, primaryDnsIp)) }
+          }
+        )
+      }
+      add(
+        scope.launch(Dispatchers.IO) {
+          forwardUdpDnsQuery(query, primaryDnsIp)?.let { winner.complete(Triple(it, false, primaryDnsIp)) }
+        }
+      )
+      if (secondaryDnsIp.isNotBlank() && secondaryDnsIp != primaryDnsIp) {
+        add(
+          scope.launch(Dispatchers.IO) {
+            forwardUdpDnsQuery(query, secondaryDnsIp)?.let {
+              winner.complete(Triple(it, false, secondaryDnsIp))
+            }
+          }
+        )
+      }
+    }
+
+    scope.launch(Dispatchers.IO) {
+      jobs.forEach { it.join() }
+      if (!winner.isCompleted) winner.complete(null)
+    }
+
+    val result = winner.await()
+    jobs.forEach { it.cancel() }
+    return result
+  }
+
+  private fun forwardDohQuery(query: ByteArray, url: String): ByteArray? {
+    return try {
+      val body = query.toRequestBody("application/dns-message".toMediaType())
+      val request =
+        Request.Builder()
+          .url(url)
+          .post(body)
+          .header("Accept", "application/dns-message")
+          .build()
+      dohClient.newCall(request).execute().use { resp ->
+        if (!resp.isSuccessful) return null
+        resp.body?.bytes()?.takeIf { it.size >= 12 }
+      }
+    } catch (_: Exception) {
+      null
     }
   }
 
@@ -146,7 +243,7 @@ class TunDnsRelay(
     return try {
       socket = DatagramSocket()
       vpnService.protect(socket)
-      socket.soTimeout = 2500
+      socket.soTimeout = 2000
       val address = InetAddress.getByName(dnsIp)
       val req = DatagramPacket(query, query.size, address, 53)
       socket.send(req)
@@ -173,18 +270,16 @@ class TunDnsRelay(
     val totalLen = ipHeaderLen + udpHeaderLen + payload.size
     val out = ByteArray(totalLen)
 
-    // IPv4 Header
-    out[0] = 0x45.toByte() // Version 4, IHL 5
+    out[0] = 0x45.toByte()
     out[1] = 0x00.toByte()
     out[2] = ((totalLen ushr 8) and 0xFF).toByte()
     out[3] = (totalLen and 0xFF).toByte()
     out[4] = 0x00
     out[5] = 0x01
-    out[6] = 0x40.toByte() // Don't fragment
+    out[6] = 0x40.toByte()
     out[7] = 0x00
-    out[8] = 64.toByte() // TTL
-    out[9] = 17.toByte() // UDP
-    // Checksum bytes [10..11] filled below
+    out[8] = 64.toByte()
+    out[9] = 17.toByte()
     System.arraycopy(srcIp, 0, out, 12, 4)
     System.arraycopy(dstIp, 0, out, 16, 4)
 
@@ -192,7 +287,6 @@ class TunDnsRelay(
     out[10] = ((ipChecksum ushr 8) and 0xFF).toByte()
     out[11] = (ipChecksum and 0xFF).toByte()
 
-    // UDP Header
     val udpLen = udpHeaderLen + payload.size
     out[20] = ((srcPort ushr 8) and 0xFF).toByte()
     out[21] = (srcPort and 0xFF).toByte()
@@ -226,12 +320,8 @@ class TunDnsRelay(
       sum += word
       i += 2
     }
-    if (i < end) {
-      sum += (data[i].toInt() and 0xFF) shl 8
-    }
-    while ((sum ushr 16) != 0L) {
-      sum = (sum and 0xFFFF) + (sum ushr 16)
-    }
+    if (i < end) sum += (data[i].toInt() and 0xFF) shl 8
+    while ((sum ushr 16) != 0L) sum = (sum and 0xFFFF) + (sum ushr 16)
     return (sum.inv() and 0xFFFF).toInt()
   }
 
@@ -247,7 +337,7 @@ class TunDnsRelay(
     sum += ((srcIp[2].toInt() and 0xFF) shl 8) or (srcIp[3].toInt() and 0xFF)
     sum += ((dstIp[0].toInt() and 0xFF) shl 8) or (dstIp[1].toInt() and 0xFF)
     sum += ((dstIp[2].toInt() and 0xFF) shl 8) or (dstIp[3].toInt() and 0xFF)
-    sum += 17L // UDP protocol
+    sum += 17L
     sum += udpLength.toLong()
 
     var i = udpOffset
@@ -257,12 +347,8 @@ class TunDnsRelay(
       sum += word
       i += 2
     }
-    if (i < end) {
-      sum += (udpSegment[i].toInt() and 0xFF) shl 8
-    }
-    while ((sum ushr 16) != 0L) {
-      sum = (sum and 0xFFFF) + (sum ushr 16)
-    }
+    if (i < end) sum += (udpSegment[i].toInt() and 0xFF) shl 8
+    while ((sum ushr 16) != 0L) sum = (sum and 0xFFFF) + (sum ushr 16)
     val res = (sum.inv() and 0xFFFF).toInt()
     return if (res == 0) 0xFFFF else res
   }
@@ -274,8 +360,7 @@ class TunDnsRelay(
     var guard = 0
     while (idx < dns.size && guard++ < 64) {
       val len = dns[idx].toInt() and 0xFF
-      if (len == 0) break
-      if ((len and 0xC0) == 0xC0) break
+      if (len == 0 || (len and 0xC0) == 0xC0) break
       idx++
       if (idx + len > dns.size) break
       if (sb.isNotEmpty()) sb.append('.')

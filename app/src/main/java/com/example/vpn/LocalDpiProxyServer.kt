@@ -16,8 +16,8 @@ import kotlinx.coroutines.launch
 
 /**
  * ByeDPI-inspired local SOCKS5 packet manipulation proxy.
- * Segments TLS ClientHello records, splits initial TCP payloads around SNI offsets,
- * applies OOB/HTTP-host desync transformations, and emits real-time telemetry.
+ * If an SSH Tunnel is active in SshTunnelManager, forwards SOCKS5 streams over ChannelDirectTCPIP.
+ * Otherwise applies direct ByeDPI TLS Record Splitting, TCP segmentation, OOB, and HTTP host desync.
  */
 class LocalDpiProxyServer(
   @Volatile var config: DpiStrategyConfig,
@@ -31,7 +31,6 @@ class LocalDpiProxyServer(
         try {
           ServerSocket(config.proxyPort, 64, InetAddress.getByName("127.0.0.1"))
         } catch (_: Exception) {
-          // Fallback to ephemeral port if configured port is already bound
           runCatching { ServerSocket(0, 64, InetAddress.getByName("127.0.0.1")) }.getOrNull()
         } ?: return@launch
 
@@ -62,7 +61,6 @@ class LocalDpiProxyServer(
       val clientIn = client.getInputStream()
       val clientOut = client.getOutputStream()
 
-      // 1. SOCKS5 Greeting
       val ver = clientIn.read()
       if (ver != 0x05) {
         client.close()
@@ -75,14 +73,12 @@ class LocalDpiProxyServer(
       }
       val methods = ByteArray(nMethods)
       readFully(clientIn, methods)
-      // Reply: NO AUTHENTICATION REQUIRED (0x00)
       clientOut.write(byteArrayOf(0x05, 0x00))
       clientOut.flush()
 
-      // 2. SOCKS5 Request: VER CMD RSV ATYP
       val reqHeader = ByteArray(4)
       readFully(clientIn, reqHeader)
-      if (reqHeader[1].toInt() != 0x01) { // CONNECT only
+      if (reqHeader[1].toInt() != 0x01) {
         clientOut.write(byteArrayOf(0x05, 0x07, 0x00, 0x01, 0, 0, 0, 0, 0, 0))
         clientOut.flush()
         client.close()
@@ -91,18 +87,18 @@ class LocalDpiProxyServer(
 
       val targetHost =
         when (reqHeader[3].toInt() and 0xFF) {
-          0x01 -> { // IPv4
+          0x01 -> {
             val addr = ByteArray(4)
             readFully(clientIn, addr)
             InetAddress.getByAddress(addr).hostAddress ?: "0.0.0.0"
           }
-          0x03 -> { // Domain
+          0x03 -> {
             val len = clientIn.read()
             val domainBytes = ByteArray(len)
             readFully(clientIn, domainBytes)
             String(domainBytes, Charsets.UTF_8)
           }
-          0x04 -> { // IPv6
+          0x04 -> {
             val addr = ByteArray(16)
             readFully(clientIn, addr)
             InetAddress.getByAddress(addr).hostAddress ?: "::1"
@@ -117,12 +113,55 @@ class LocalDpiProxyServer(
       val targetPort = ((portBytes[0].toInt() and 0xFF) shl 8) or (portBytes[1].toInt() and 0xFF)
 
       val startNs = System.nanoTime()
+
+      // Route over active SSH Tunnel when connected
+      if (SshTunnelManager.isConnected()) {
+        val sshChannel = SshTunnelManager.openDirectTcpChannel(targetHost, targetPort)
+        if (sshChannel != null) {
+          val connectMs = ((System.nanoTime() - startNs) / 1_000_000L).toInt().coerceAtLeast(1)
+          TelemetryBus.recordEvent(
+            protocol = "SSH",
+            target = "$targetHost:$targetPort",
+            action = PacketActionType.SSH_TUNNEL_CHANNEL,
+            detail = "Encrypted SSH direct-tcpip tunnel",
+            latencyMs = connectMs,
+          )
+          clientOut.write(byteArrayOf(0x05, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0))
+          clientOut.flush()
+
+          val chIn = sshChannel.inputStream
+          val chOut = sshChannel.outputStream
+          val cToS = Thread {
+            val buf = ByteArray(16384)
+            while (true) {
+              val r = runCatching { clientIn.read(buf) }.getOrDefault(-1)
+              if (r <= 0) break
+              runCatching {
+                chOut.write(buf, 0, r)
+                chOut.flush()
+              }.onFailure { break }
+            }
+          }
+          cToS.start()
+          val buf = ByteArray(16384)
+          while (true) {
+            val r = runCatching { chIn.read(buf) }.getOrDefault(-1)
+            if (r <= 0) break
+            clientOut.write(buf, 0, r)
+            clientOut.flush()
+          }
+          runCatching { cToS.join(1200) }
+          runCatching { sshChannel.disconnect() }
+          SshTunnelManager.releaseChannel()
+          return
+        }
+      }
+
       upstream = Socket()
       protectSocket(upstream)
       upstream.tcpNoDelay = config.tcpNoDelay
       upstream.connect(InetSocketAddress(targetHost, targetPort), 6000)
 
-      // Reply: Succeeded
       clientOut.write(byteArrayOf(0x05, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0))
       clientOut.flush()
 
@@ -130,7 +169,6 @@ class LocalDpiProxyServer(
       val upstreamOut = upstream.getOutputStream()
       val connectMs = ((System.nanoTime() - startNs) / 1_000_000L).toInt().coerceAtLeast(1)
 
-      // Relay client -> upstream (applying DPI desync on first payload)
       val cToU = Thread {
         relayWithDpiDesync(
           input = clientIn,
@@ -143,7 +181,6 @@ class LocalDpiProxyServer(
       }
       cToU.start()
 
-      // Relay upstream -> client
       val buf = ByteArray(16384)
       while (true) {
         val read =
@@ -158,7 +195,7 @@ class LocalDpiProxyServer(
       }
       runCatching { cToU.join(1500) }
     } catch (_: Exception) {
-      // Connection closed cleanly or timed out
+      // Closed
     } finally {
       runCatching { upstream?.close() }
       runCatching { client.close() }
@@ -205,7 +242,6 @@ class LocalDpiProxyServer(
       targetLabel: String,
       latencyMs: Int,
     ) {
-      // 1. Check for TLS Handshake ClientHello (0x16 0x03 0x01..0x03)
       if (strategy.tlsRecordSplit && isTlsClientHello(payload)) {
         val splitRecords = splitTlsRecord(payload, strategy.tlsRecordChunkBytes)
         if (splitRecords.size > 1) {
@@ -228,7 +264,6 @@ class LocalDpiProxyServer(
         }
       }
 
-      // 2. Check for HTTP request Host header modification
       var processed = payload
       if ((strategy.modHttpHostCase || strategy.modHttpSpace) && isHttpRequest(payload)) {
         processed = transformHttpHeader(payload, strategy.modHttpHostCase, strategy.modHttpSpace)
@@ -242,7 +277,6 @@ class LocalDpiProxyServer(
         )
       }
 
-      // 3. TCP payload segmentation (SPLIT / DISORDER / FAKE / OOB)
       if (strategy.desyncMethod != DesyncMethod.NONE && processed.size > 4) {
         val offset = computeSplitOffset(processed, strategy)
         output.write(processed, 0, offset)
@@ -297,9 +331,7 @@ class LocalDpiProxyServer(
         out += record
         offset += len
       }
-      if (end < data.size) {
-        out += data.copyOfRange(end, data.size)
-      }
+      if (end < data.size) out += data.copyOfRange(end, data.size)
       return out
     }
 
@@ -315,19 +347,14 @@ class LocalDpiProxyServer(
     fun transformHttpHeader(data: ByteArray, modCase: Boolean, modSpace: Boolean): ByteArray {
       val text = String(data, Charsets.ISO_8859_1)
       var updated = text
-      if (modCase) {
-        updated = updated.replace("Host:", "hOsT:")
-      }
-      if (modSpace) {
-        updated = updated.replace("hOsT: ", "hOsT:\t").replace("Host: ", "Host:\t")
-      }
+      if (modCase) updated = updated.replace("Host:", "hOsT:")
+      if (modSpace) updated = updated.replace("hOsT: ", "hOsT:\t").replace("Host: ", "Host:\t")
       return updated.toByteArray(Charsets.ISO_8859_1)
     }
 
     fun computeSplitOffset(data: ByteArray, strategy: DpiStrategyConfig): Int {
       val base = strategy.splitPosition.coerceIn(1, (data.size - 1).coerceAtLeast(1))
       if (!strategy.splitAtSni) return base
-      // Attempt to locate SNI-like ASCII domain run inside ClientHello
       val sniIdx = findAsciiDomainStart(data)
       return if (sniIdx in 6 until data.size - 2) {
         (sniIdx + base).coerceIn(1, data.size - 1)

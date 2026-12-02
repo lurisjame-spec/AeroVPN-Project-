@@ -49,8 +49,8 @@ import com.example.model.TelemetrySnapshot
 import com.example.ui.components.GlassCard
 import com.example.ui.components.GlassPill
 import com.example.ui.components.GlassSparklineChart
-import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.LocalAeroPalette
+import com.example.ui.theme.UbuntuMonoFamily
 import com.example.viewmodel.AeroBoostUiState
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -64,14 +64,13 @@ fun TelemetryHistoryScreen(
   modifier: Modifier = Modifier,
 ) {
   val palette = LocalAeroPalette.current
-  var selectedSubTab by remember { mutableIntStateOf(0) } // 0 = Telemetry, 1 = History
+  var selectedSubTab by remember { mutableIntStateOf(0) }
 
   Column(
     modifier = modifier.fillMaxSize().padding(horizontal = 18.dp),
     horizontalAlignment = Alignment.CenterHorizontally,
   ) {
     Column(modifier = Modifier.widthIn(max = 600.dp).fillMaxWidth()) {
-      // Segmented Control
       Row(
         modifier =
           Modifier
@@ -157,7 +156,7 @@ private fun LiveTelemetryPane(telemetry: TelemetrySnapshot) {
 
           Text(
             text = "SOCKS5 Proxy: ${telemetry.activeProxyEndpoint}  •  ${formatBytes(telemetry.bytesInspected)} inspected",
-            style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
+            style = MaterialTheme.typography.labelSmall.copy(fontFamily = UbuntuMonoFamily),
             color = palette.textSecondary,
           )
 
@@ -172,8 +171,8 @@ private fun LiveTelemetryPane(telemetry: TelemetrySnapshot) {
               modifier = Modifier.weight(1f),
             )
             TelemetryMiniCounter(
-              label = "DNS Hits",
-              value = "${telemetry.dnsCacheHits}/${telemetry.dnsQueriesResolved}",
+              label = "DoH / Cache",
+              value = "${telemetry.dohQueriesResolved}/${telemetry.dnsCacheHits}",
               accent = palette.accentGreen,
               modifier = Modifier.weight(1f),
             )
@@ -199,6 +198,12 @@ private fun LiveTelemetryPane(telemetry: TelemetrySnapshot) {
               label = "HTTP Mods",
               value = telemetry.httpHeadersNormalized.toString(),
               accent = palette.accentAmber,
+              modifier = Modifier.weight(1f),
+            )
+            TelemetryMiniCounter(
+              label = "SSH Streams",
+              value = telemetry.sshChannelsOpened.toString(),
+              accent = palette.accentGreen,
               modifier = Modifier.weight(1f),
             )
           }
@@ -247,7 +252,7 @@ private fun LiveTelemetryPane(telemetry: TelemetrySnapshot) {
               tint = palette.accentCyan,
             )
             Text(
-              text = "Activate Boost or run a DPI Probe to inspect live packet filtering events.",
+              text = "Activate Boost, run Auto-DPI Finder, or connect SSH Tunnel to inspect live packet events.",
               style = MaterialTheme.typography.bodyMedium,
               color = palette.textSecondary,
             )
@@ -268,11 +273,13 @@ private fun PacketEventRow(event: PacketEvent) {
   val badgeColor =
     when (event.action) {
       PacketActionType.DNS_CACHE_HIT -> palette.accentGreen
+      PacketActionType.DNS_DOH_RELAY -> palette.accentGreen
       PacketActionType.DNS_FORWARDED -> palette.accentCyan
       PacketActionType.TLS_RECORD_SPLIT -> palette.accentViolet
       PacketActionType.TCP_DESYNC_SPLIT -> palette.accentBlue
       PacketActionType.HTTP_HEADER_MOD -> palette.accentAmber
-      PacketActionType.BYPASS_PROBE -> palette.accentGreen
+      PacketActionType.SSH_TUNNEL_CHANNEL -> palette.accentGreen
+      PacketActionType.BYPASS_PROBE -> palette.accentCyan
     }
 
   GlassCard(modifier = Modifier.fillMaxWidth(), contentPadding = PaddingValues(12.dp)) {
@@ -307,7 +314,7 @@ private fun PacketEventRow(event: PacketEvent) {
       Spacer(Modifier.width(8.dp))
       Text(
         text = "${event.latencyMs}ms",
-        style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
+        style = MaterialTheme.typography.labelSmall.copy(fontFamily = UbuntuMonoFamily),
         color = badgeColor,
       )
     }
@@ -339,7 +346,7 @@ private fun TelemetryMiniCounter(
       Spacer(Modifier.height(4.dp))
       Text(
         text = value,
-        style = MaterialTheme.typography.titleMedium.copy(fontFamily = JetBrainsMonoFamily),
+        style = MaterialTheme.typography.titleMedium.copy(fontFamily = UbuntuMonoFamily),
         color = accent,
         maxLines = 1,
       )
@@ -366,7 +373,7 @@ private fun HistoryLogPane(
         GlassCard(modifier = Modifier.fillMaxWidth(), accentGlow = palette.accentCyan) {
           Column(modifier = Modifier.fillMaxWidth()) {
             Text(
-              text = "Download Speed Trend",
+              text = "Speed Improvement Trend",
               style = MaterialTheme.typography.titleMedium,
               color = palette.textPrimary,
             )
@@ -389,7 +396,7 @@ private fun HistoryLogPane(
         verticalAlignment = Alignment.CenterVertically,
       ) {
         Text(
-          text = "NetSpeed & Performance Logs (${speedRecords.size})",
+          text = "Baseline & Boost Logs (${speedRecords.size})",
           style = MaterialTheme.typography.labelLarge,
           color = palette.textSecondary,
         )
@@ -433,7 +440,7 @@ private fun HistoryLogPane(
               tint = palette.accentCyan,
             )
             Text(
-              text = "No logged benchmarks yet. Run a NetSpeed test or complete a Boost session to track improvements.",
+              text = "No logged checks yet. Measure Original vs Boosted speed on the Dashboard to track improvements.",
               style = MaterialTheme.typography.bodyMedium,
               color = palette.textSecondary,
             )
@@ -477,7 +484,7 @@ private fun SpeedHistoryCard(record: SpeedTestRecord, onDelete: () -> Unit) {
           horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
           GlassPill(
-            text = if (record.boostActive) "BOOSTED" else "BASELINE",
+            text = if (record.boostActive) "VPN BOOSTED" else "ORIGINAL",
             color = if (record.boostActive) palette.accentGreen else palette.textSecondary,
           )
           Text(
@@ -491,12 +498,11 @@ private fun SpeedHistoryCard(record: SpeedTestRecord, onDelete: () -> Unit) {
           text =
             String.format(
               Locale.US,
-              "%.1f Mbps ↓   •   %.1f Mbps ↑   •   %d ms",
+              "%.1f Mbps   •   %d ms Ping",
               record.downloadMbps,
-              record.uploadMbps,
               record.pingMs,
             ),
-          style = MaterialTheme.typography.titleMedium.copy(fontFamily = JetBrainsMonoFamily),
+          style = MaterialTheme.typography.titleMedium.copy(fontFamily = UbuntuMonoFamily),
           color = palette.textPrimary,
         )
 
@@ -547,7 +553,7 @@ private fun BoostSessionCard(session: BoostSessionRecord) {
       }
       Text(
         text = "${session.packetsProcessed} packets • ${session.splitsApplied} DPI splits • Ping ${session.baselinePingMs}ms → ${session.boostedPingMs}ms (${if (pingDiff >= 0) "-${pingDiff}" else "+${-pingDiff}"}ms)",
-        style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
+        style = MaterialTheme.typography.labelSmall.copy(fontFamily = UbuntuMonoFamily),
         color = if (pingDiff >= 0) palette.accentGreen else palette.textSecondary,
       )
     }

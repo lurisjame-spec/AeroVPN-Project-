@@ -17,9 +17,11 @@ object TelemetryBus {
   private val totalPackets = AtomicLong(0L)
   private val dnsResolved = AtomicLong(0L)
   private val dnsCacheHits = AtomicLong(0L)
+  private val dohResolved = AtomicLong(0L)
   private val tcpSplits = AtomicLong(0L)
   private val tlsSplits = AtomicLong(0L)
   private val httpMods = AtomicLong(0L)
+  private val sshChannels = AtomicLong(0L)
   private val bytesInspected = AtomicLong(0L)
   private val packetsInWindow = AtomicLong(0L)
 
@@ -67,6 +69,10 @@ object TelemetryBus {
         dnsResolved.incrementAndGet()
         dnsCacheHits.incrementAndGet()
       }
+      PacketActionType.DNS_DOH_RELAY -> {
+        dnsResolved.incrementAndGet()
+        dohResolved.incrementAndGet()
+      }
       PacketActionType.DNS_FORWARDED -> {
         dnsResolved.incrementAndGet()
       }
@@ -79,6 +85,9 @@ object TelemetryBus {
       }
       PacketActionType.HTTP_HEADER_MOD -> {
         httpMods.incrementAndGet()
+      }
+      PacketActionType.SSH_TUNNEL_CHANNEL -> {
+        sshChannels.incrementAndGet()
       }
       PacketActionType.BYPASS_PROBE -> Unit
     }
@@ -104,16 +113,23 @@ object TelemetryBus {
     totalPackets.set(0L)
     dnsResolved.set(0L)
     dnsCacheHits.set(0L)
+    dohResolved.set(0L)
     tcpSplits.set(0L)
     tlsSplits.set(0L)
     httpMods.set(0L)
+    sshChannels.set(0L)
     bytesInspected.set(0L)
     packetsInWindow.set(0L)
     synchronized(eventsLock) {
       recentEvents.clear()
       throughputHistory.clear()
     }
-    _snapshot.update { TelemetrySnapshot(isTunnelActive = it.isTunnelActive, activeProxyEndpoint = it.activeProxyEndpoint) }
+    _snapshot.update {
+      TelemetrySnapshot(
+        isTunnelActive = it.isTunnelActive,
+        activeProxyEndpoint = it.activeProxyEndpoint,
+      )
+    }
   }
 
   private fun publish(pps: Int? = null, uptimeSeconds: Long? = null) {
@@ -129,9 +145,11 @@ object TelemetryBus {
         totalPacketsProcessed = totalPackets.get(),
         dnsQueriesResolved = dnsResolved.get(),
         dnsCacheHits = dnsCacheHits.get(),
+        dohQueriesResolved = dohResolved.get(),
         tcpSplitsApplied = tcpSplits.get(),
         tlsRecordsFragmented = tlsSplits.get(),
         httpHeadersNormalized = httpMods.get(),
+        sshChannelsOpened = sshChannels.get(),
         bytesInspected = bytesInspected.get(),
         packetsPerSecond = pps ?: current.packetsPerSecond,
         throughputSeries = seriesCopy,

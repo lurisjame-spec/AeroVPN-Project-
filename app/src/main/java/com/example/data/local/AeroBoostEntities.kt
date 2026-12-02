@@ -61,3 +61,21 @@ data class BoostSessionRecord(
   val dnsName: String,
   val dpiProfileName: String,
 )
+
+@Entity(tableName = "ssh_accounts")
+data class SshAccountEntity(
+  @PrimaryKey val id: String,
+  val name: String,
+  val host: String,
+  val port: Int,
+  val username: String,
+  val password: String,
+  val tunnelModeName: String,
+  val payloadTemplate: String,
+  val proxyHost: String,
+  val proxyPort: Int,
+  val sniHost: String,
+  val compressionEnabled: Boolean,
+  val keepAliveSeconds: Int,
+  val updatedAtMs: Long = System.currentTimeMillis(),
+)
