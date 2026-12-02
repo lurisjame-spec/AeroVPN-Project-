@@ -1,0 +1,8 @@
+<resources>
+    <string name="app_name">AeroBoost</string>
+    <string name="vpn_notification_channel_name">AeroBoost Tunnel</string>
+    <string name="vpn_notification_channel_desc">Active DNS optimization and DPI packet filtering status</string>
+    <string name="vpn_notification_title">AeroBoost Active</string>
+    <string name="vpn_notification_subtitle">DNS &amp; DPI packet optimization running</string>
+    <string name="developer_signature">Developer Yoda { 603 }</string>
+</resources>

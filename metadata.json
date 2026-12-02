@@ -1,0 +1,6 @@
+{
+  "name": "AeroBoost",
+  "description": "DNS optimizer, ByeDPI-inspired packet manipulation engine, real-time network telemetry, and NetSpeed tester.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
