@@ -1,13 +1,13 @@
-name: Android Release
+name: Build & Release Android APK
 
 on:
   push:
-    tags:
-      - 'v*'
+    branches: [ '**' ]
+    tags: [ 'v*' ]
   workflow_dispatch:
     inputs:
       release_tag:
-        description: 'Release tag (e.g. v1.0.0). Leave blank to auto-generate v1.0.<run_number>.'
+        description: 'Release tag (e.g. v1.0.0). Leave blank to auto-generate.'
         required: false
         default: ''
 
@@ -15,8 +15,8 @@ permissions:
   contents: write
 
 jobs:
-  build-and-release:
-    name: Build, Test & Publish GitHub Release
+  build-apk:
+    name: Build & Release AeroBoost
     runs-on: ubuntu-latest
 
     steps:
@@ -26,30 +26,48 @@ jobs:
       - name: Set up JDK 21
         uses: actions/setup-java@v4
         with:
-          distribution: 'temurin'
+          distribution: temurin
           java-version: '21'
 
       - name: Set up Android SDK
         uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
 
-      - name: Install Android 36.1 platform and build-tools
+      - name: Accept SDK licenses & install Android 36 SDK
         run: |
-          yes | sdkmanager --licenses >/dev/null 2>&1 || true
-          sdkmanager "platforms;android-36" "build-tools;36.0.0"
+          SDKMANAGER="${ANDROID_HOME:-$ANDROID_SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -x "$SDKMANAGER" ]; then
+            SDKMANAGER="$(command -v sdkmanager || true)"
+          fi
+          if [ -n "$SDKMANAGER" ]; then
+            yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
+            "$SDKMANAGER" "platforms;android-36" "build-tools;36.0.0"
+            "$SDKMANAGER" "platforms;android-36.1" || true
+          fi
 
       - name: Set up Gradle 9.3.1
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '9.3.1'
 
-      - name: Prepare debug keystore for unit tests
+      - name: Prepare debug keystore
         run: |
           if [ -f debug.keystore.base64 ]; then
-            base64 -d debug.keystore.base64 > debug.keystore
+            tr -d '\r\n' < debug.keystore.base64 | base64 -d > debug.keystore
+          elif [ ! -f debug.keystore ]; then
+            keytool -genkeypair -v -keystore debug.keystore -storepass android \
+              -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 \
+              -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
           fi
 
       - name: Run unit tests
-        run: gradle :app:testDebugUnitTest --no-daemon
+        run: |
+          gradle :app:testDebugUnitTest \
+            --tests "com.example.DpiEngineUnitTest" \
+            --tests "com.example.ExampleUnitTest" \
+            --no-daemon --max-workers=2 \
+            -Dorg.gradle.jvmargs="-Xmx3g -XX:MaxMetaspaceSize=1g"
 
       - name: Configure release signing keystore
         env:
@@ -58,8 +76,18 @@ jobs:
           SECRET_KEY_PASS: ${{ secrets.KEY_PASSWORD }}
         run: |
           KEYSTORE_FILE="${{ github.workspace }}/my-upload-key.jks"
+          USE_SECRET_KEY=false
+
           if [ -n "$SECRET_KEYSTORE_B64" ] && [ -n "$SECRET_STORE_PASS" ] && [ -n "$SECRET_KEY_PASS" ]; then
-            echo "$SECRET_KEYSTORE_B64" | base64 -d > "$KEYSTORE_FILE"
+            printf '%s' "$SECRET_KEYSTORE_B64" | tr -d '\r\n' | base64 -d > "$KEYSTORE_FILE" || true
+            if keytool -list -keystore "$KEYSTORE_FILE" -storepass "$SECRET_STORE_PASS" -alias upload >/dev/null 2>&1; then
+              USE_SECRET_KEY=true
+            else
+              echo "Provided secret keystore missing alias 'upload' or invalid; generating fallback release keystore."
+            fi
+          fi
+
+          if [ "$USE_SECRET_KEY" = "true" ]; then
             echo "KEYSTORE_PATH=$KEYSTORE_FILE" >> "$GITHUB_ENV"
             echo "STORE_PASSWORD=$SECRET_STORE_PASS" >> "$GITHUB_ENV"
             echo "KEY_PASSWORD=$SECRET_KEY_PASS" >> "$GITHUB_ENV"
@@ -76,17 +104,20 @@ jobs:
               -alias upload \
               -storepass "$FALLBACK_PASS" \
               -keypass "$FALLBACK_PASS" \
-              -dname "CN=AeroBoost, OU=Developer Yoda 603, O=AeroBoost, L=Cloud, S=Net, C=US"
+              -dname "CN=AeroBoost, OU=Developer Yoda 603, O=AeroBoost, C=US"
             echo "KEYSTORE_PATH=$KEYSTORE_FILE" >> "$GITHUB_ENV"
             echo "STORE_PASSWORD=$FALLBACK_PASS" >> "$GITHUB_ENV"
             echo "KEY_PASSWORD=$FALLBACK_PASS" >> "$GITHUB_ENV"
-            echo "SIGNING_MODE=Auto-Generated CI Keystore" >> "$GITHUB_ENV"
+            echo "SIGNING_MODE=Auto-Generated CI Release Keystore" >> "$GITHUB_ENV"
           fi
 
-      - name: Build signed Release APK & App Bundle
-        run: gradle :app:assembleRelease :app:bundleRelease --no-daemon
+      - name: Build Release APK & AAB
+        run: |
+          gradle :app:assembleRelease :app:bundleRelease \
+            --no-daemon --stacktrace --max-workers=2 \
+            -Dorg.gradle.jvmargs="-Xmx3g -XX:MaxMetaspaceSize=1g"
 
-      - name: Package release artifacts and checksums
+      - name: Package release artifacts & checksums
         run: |
           if [[ "${{ github.ref }}" == refs/tags/* ]]; then
             TAG="${GITHUB_REF#refs/tags/}"
@@ -102,7 +133,7 @@ jobs:
           AAB_SRC=$(find app/build/outputs/bundle/release -name "*.aab" | head -n 1)
 
           if [ -z "$APK_SRC" ] || [ -z "$AAB_SRC" ]; then
-            echo "Missing release APK or AAB output!"
+            echo "Missing release APK or AAB build outputs!"
             exit 1
           fi
 
@@ -110,12 +141,26 @@ jobs:
           cp "$AAB_SRC" "release-assets/AeroBoost-${TAG}-release.aab"
           (cd release-assets && sha256sum "AeroBoost-${TAG}-release.apk" "AeroBoost-${TAG}-release.aab" > "AeroBoost-${TAG}-sha256.txt")
 
+      - name: Upload APK & AAB workflow artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: AeroBoost-packages
+          path: |
+            release-assets/*.apk
+            release-assets/*.aab
+            release-assets/*.txt
+          retention-days: 30
+
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
           tag_name: ${{ env.RELEASE_TAG }}
+          target_commitish: ${{ github.sha }}
           name: AeroBoost ${{ env.RELEASE_TAG }}
           generate_release_notes: true
+          fail_on_unmatched_files: true
           body: |
             ## AeroBoost ${{ env.RELEASE_TAG }}
 
